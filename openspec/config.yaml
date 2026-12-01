@@ -9,16 +9,34 @@ schema: spec-driven
 #     We use conventional commits
 #     Domain: e-commerce platform
 context: |
-  MANDATORY REVIEW STEP: This project has a dedicated spec-review subagent
-  named `openspec-reviewer`.
-  After creating or significantly editing any change's artifacts (proposal,
-  spec deltas, design, tasks), you MUST invoke it (agent name
-  `openspec-reviewer`, pass the change name) via whichever subagent/agent
-  tool your environment provides, and address its findings:
-  Blockers must be fixed; Warnings should be fixed unless you consciously
-  decide otherwise (state it if so). Re-run it after fixes to confirm. This
-  applies both when proposing a change and when amending artifacts during
-  implementation.
+  MANDATORY REVIEW STEP (planning sessions only): This project has a
+  dedicated spec-review subagent named `openspec-reviewer`. It reviews a
+  change's artifacts (proposal, spec deltas, design, tasks) — it has no
+  code-review instructions and never reviews implementation code. In
+  planning sessions (propose, and update/amend sessions editing a change's
+  artifacts), after creating or significantly editing the artifacts you
+  MUST invoke it (agent name `openspec-reviewer`, pass the change name) via
+  whichever subagent/agent tool your environment provides, and address its
+  findings: Blockers must be fixed; Warnings should be fixed unless you
+  consciously decide otherwise (state it if so). Re-run it after fixes to
+  confirm.
+
+  APPLY SESSIONS DO NOT REVIEW: An apply/implement session never invokes
+  `openspec-reviewer` — not after finishing the tasks, and not when
+  artifacts are amended mid-implementation. Reviewing the finished
+  implementation is the user's manual step (the project's `/review`
+  command); the implementing agent does not run it on the user's behalf.
+
+  PLANNING SESSIONS DO NOT IMPLEMENT: Explore, propose, and update-change
+  are planning sessions. They may create and edit OpenSpec change artifacts
+  (proposal, spec deltas, design, tasks) but must NEVER edit implementation
+  code, build configuration, or anything outside the change directory — not
+  when the user's request invites it ("implement task 3", "fix this while
+  you're at it"), and not after the artifacts are complete. A request to
+  amend specs after planning is finished is still planning: revise the
+  artifacts, then stop and tell the user to start an apply session for the
+  implementation. Editing project code happens only in a session the user
+  explicitly started to apply/implement a change.
 
   TASK HYGIENE: New tasks (e.g. discovered mid-implementation) MUST be sorted
   into the task group that owns the work — never appended to a catch-all
@@ -31,6 +49,9 @@ context: |
   workflow. They are project conventions the user has adopted, not workflow
   overrides: apply them alongside the built-in workflow instructions. If a
   regenerated skill file no longer mentions them, that does not remove them.
+  One exception: the MANDATORY REVIEW STEP is limited to planning sessions,
+  as stated above — apply sessions follow the APPLY SESSIONS DO NOT REVIEW
+  rule instead.
 
 # Per-artifact rules (optional)
 # Add custom rules for specific artifacts.
@@ -49,5 +70,6 @@ rules:
       last manual test. Don't write these tasks from a technical perspective,
       instead they should demonstrate what happens when you interact with the
       system like a user would and the various situations a user could get into
-      affected by the change.
+      affected by the change. Explicitly mark those tasks as to be executed by
+      the user, not the implementing agent.
 skillsScope: project

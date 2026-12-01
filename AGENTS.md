@@ -40,4 +40,5 @@ Sandbox credentials are already provisioned per-environment in `server/src/test/
 ## Docs and workflow
 
 - Product/design vision: `VISION.md`. Styling must follow `DESIGN-LANGUAGE.md` (design language); UI work should read it first; UI work should read those first.
-- Spec-driven workflow via OpenSpec: specs live in `openspec/specs/`, in-flight changes in `openspec/changes/`. Repo-local skills (`.opencode/skills/`, commands `.opencode/commands/opsx-*.md`) implement the propose → apply → archive flow — use them for spec'd changes rather than freehand edits.
+- Spec-driven workflow via OpenSpec: specs live in `openspec/specs/`, in-flight changes in `openspec/changes/`. The OpenSpec skills under `.agents/skills/` implement the propose → apply → archive flow — use them for spec'd changes rather than freehand edits.
+- Planning sessions never implement: explore, propose, and update-change sessions only read code and write OpenSpec change artifacts. Editing project code happens only in a session the user explicitly started to apply/implement a change — a request to amend specs (even after planning is complete) stays planning; revise the artifacts, then stop and point to the apply workflow.
