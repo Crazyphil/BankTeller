@@ -40,6 +40,10 @@ The title shift on tab switch exposed the same disease as the heading drift: eac
 
 The weight: Fraunces Bold at 28sp read heavy — letters lost legibility; SemiBold (600) is one step down the same axis, uniform via the class. The currency order: alphabetical by ISO code as the single app-wide convention — the EUR-first rule was a dashboard-local opinion that produced cross-surface disagreement on identical figures; alphabetical is derivation-free (no privileged currency) and matches the already-shipped Transactions behavior.
 
+### D8 — Banned platform-generic font constants (review-pass ruling)
+
+The transactions amounts rendered in the default sans font because they used `FontFamily.Monospace` — Compose's platform generic, which wasmJs resolves to SansSerif (no real generic-mono mapping in the browser target). The ruling: the platform-generic constants (`Monospace`/`SansSerif`/`Serif`) are banned in this codebase; every font reference goes through the bundled families in `Fonts.kt` (`jetBrainsMonoFamily()`, `interFamily()`, `frauncesFamily()`), which resolve identically on every target. The transactions sites migrate to `jetBrainsMonoFamily()` + `tnum` tabular figures per §2.2 — the rule that was always intended; the generic was the implementing agent's reachable-but-wrong shortcut, and the ban removes the trap for the next surface.
+
 ## Risks / Trade-offs
 
 - [The dashboard loses its centered greeting and its personalization; the composition reads more utilitarian] → user-ruled ("unify everything" + the "Dashboard" title text): the title names the surface like every other screen, the hero below keeps its established centered composition, so the surface keeps its visual anchor; "greeting" references elsewhere in specs and the design language denote this element (the dashboard title).
