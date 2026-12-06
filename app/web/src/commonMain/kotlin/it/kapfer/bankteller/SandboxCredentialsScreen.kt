@@ -34,7 +34,7 @@ import it.kapfer.bankteller.ui.components.DecisionBox
 import it.kapfer.bankteller.ui.components.ScreenShell
 import it.kapfer.bankteller.ui.components.WaitingIndicator
 import it.kapfer.bankteller.ui.components.semantics.StatusText
-import it.kapfer.bankteller.ui.components.semantics.screenHeading
+import it.kapfer.bankteller.ui.components.ScreenTitle
 import it.kapfer.bankteller.ui.theme.Dimens
 import it.kapfer.bankteller.ui.theme.LocalBankTellerColors
 
@@ -256,11 +256,10 @@ private fun CompactBrandLockup() {
 @Composable
 private fun BankIdentityHeader(bank: Aspssp) {
     Column(verticalArrangement = Arrangement.spacedBy(Dimens.xs)) {
-        Text(
-            text = bank.name,
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.screenHeading,
-        )
+        // Screen-title class (§2.2): the bank identity header is this
+        // surface's screen title — ScreenTitle composes the unified
+        // class treatment and the screenHeading semantics.
+        ScreenTitle(bank.name)
         val subline = listOfNotNull(
             bank.country.uppercase().ifEmpty { null },
             bank.bic?.let { "BIC: $it" },

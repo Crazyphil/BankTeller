@@ -84,6 +84,7 @@ import it.kapfer.bankteller.ui.components.semantics.StatusText
 import it.kapfer.bankteller.ui.components.semantics.backAffordanceSemantics
 import it.kapfer.bankteller.ui.components.semantics.collectionInfo
 import it.kapfer.bankteller.ui.components.semantics.navRowSemantics
+import it.kapfer.bankteller.ui.components.ScreenTitle
 import it.kapfer.bankteller.ui.components.semantics.screenHeading
 import it.kapfer.bankteller.ui.components.semantics.semanticIconAction
 import it.kapfer.bankteller.ui.components.appTabBarEntries
@@ -437,11 +438,11 @@ private fun SettingsSectionList(
                     .fillMaxSize()
                     .verticalScroll(panelScrollState),
             ) {
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.screenHeading,
-                )
+                // Screen-title class (§2.2): the surface's title through
+                // the shared component. The section headers below stay
+                // section headers (Inter titleLarge in their header-row
+                // pattern) — a distinct class, deliberate hierarchy.
+                ScreenTitle("Settings")
                 Spacer(modifier = Modifier.height(Dimens.md))
                 settingsSections.forEach { section ->
                     val interactionSource = remember { MutableInteractionSource() }

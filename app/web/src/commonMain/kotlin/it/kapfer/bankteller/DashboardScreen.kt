@@ -100,7 +100,7 @@ import it.kapfer.bankteller.ui.components.ScreenShell
 import it.kapfer.bankteller.ui.components.WaitingIndicator
 import it.kapfer.bankteller.ui.components.semantics.StatusText
 import it.kapfer.bankteller.ui.components.semantics.collectionInfo
-import it.kapfer.bankteller.ui.components.semantics.screenHeading
+import it.kapfer.bankteller.ui.components.ScreenTitle
 import it.kapfer.bankteller.ui.components.semantics.semanticIconAction
 import it.kapfer.bankteller.ui.components.BrandedTopBar
 import it.kapfer.bankteller.ui.components.ThemeToggle
@@ -660,11 +660,12 @@ internal val importStepContinueToDashboardLabel = "Continue to dashboard"
 
 @Composable
 private fun Greeting(username: String) {
-    Text(
-        text = "Welcome, $username!",
-        style = MaterialTheme.typography.headlineMedium,
-        modifier = Modifier.screenHeading,
-    )
+    // Screen-title class (§2.2 heading classes): the greeting is a
+    // screen title like every other — ScreenTitle composes the class
+    // treatment (Fraunces headlineMedium Bold, left) and the
+    // screenHeading semantics in one call. The former centered
+    // ceremony treatment is retired ("unify everything").
+    ScreenTitle("Welcome, $username!")
     Spacer(modifier = Modifier.height(Dimens.md))
 }
 

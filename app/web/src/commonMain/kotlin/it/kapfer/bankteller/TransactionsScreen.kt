@@ -134,7 +134,7 @@ import it.kapfer.bankteller.ui.components.dashboardTab
 import it.kapfer.bankteller.ui.components.diagnosticTooltipOpenState
 import it.kapfer.bankteller.ui.components.semantics.StatusText
 import it.kapfer.bankteller.ui.components.semantics.collectionInfo
-import it.kapfer.bankteller.ui.components.semantics.screenHeading
+import it.kapfer.bankteller.ui.components.ScreenTitle
 import it.kapfer.bankteller.ui.components.semantics.semanticIconAction
 import it.kapfer.bankteller.ui.components.settingsTab
 import it.kapfer.bankteller.ui.components.transactionsTab
@@ -482,16 +482,9 @@ fun TransactionsScreen(viewModel: AppViewModel) {
                 ) {
                     Spacer(modifier = Modifier.height(Dimens.md))
 
-                    // Header block: screenHeading + metadata line
+                    // Header block: ScreenTitle (screen-title class) + metadata line
                     Column {
-                        Text(
-                            text = "Transactions",
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.screenHeading,
-                        )
+                        ScreenTitle("Transactions")
                         Spacer(modifier = Modifier.height(4.dp))
                         if (showUpdating) {
                             // Dashboard metadata-strip convention (§6.1.2): the
