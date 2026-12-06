@@ -12,10 +12,14 @@ import it.kapfer.bankteller.ui.components.semantics.screenHeading
 /**
  * The single visual composer for the SCREEN-TITLE heading class
  * (DESIGN-LANGUAGE.md §2.2, heading classes): Fraunces `headlineMedium`
- * (28sp) Bold, left-aligned, `onBackground`, declaring `screenHeading`
- * semantics (WCAG 1.3.1 / 2.4.6) — the visual class and the heading
- * semantics from one call, so a surface cannot render a
- * semantically-correct but visually divergent title or vice versa.
+ * (28sp) SemiBold, left-aligned, `onBackground`, declaring
+ * `screenHeading` semantics (WCAG 1.3.1 / 2.4.6) — the visual class
+ * and the heading semantics from one call, so a surface cannot
+ * render a semantically-correct but visually divergent title or vice
+ * versa. (Weight per the review-pass ruling: Bold read too heavy —
+ * the letters lost legibility; SemiBold is one step down the Fraunces
+ * weight axis, keeping the title's dominance while restoring letter
+ * clarity; pinned by the class, uniform across every screen title.)
  *
  * The component takes the title string only — no styling parameters.
  * The class is the contract: a title needing different styling is a
@@ -37,7 +41,7 @@ fun ScreenTitle(title: String) {
         Text(
             text = title,
             style = MaterialTheme.typography.headlineMedium.copy(
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
             ),
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.screenHeading,
