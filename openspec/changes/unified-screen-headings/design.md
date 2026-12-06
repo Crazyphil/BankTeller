@@ -2,23 +2,23 @@
 
 ## Context
 
-Three screen-level headings render three visual treatments (dashboard greeting: Fraunces headlineMedium centered Normal; Transactions title: Fraunces headlineMedium left Bold; Settings bank-connections header: Inter titleLarge). The design language §2.2 governs font families and M3 role mappings but defines no heading classes; the semantic layer is already unified (`screenHeading` modifier, `SemanticsContractTest`-enforced), but no shared visual component exists — each surface composes its own `Text`. The Settings case is a *different heading level* (a section header in its spec'd header-row pattern), not drift within the screen-title class; the genuine inconsistency is the two screen-title treatments.
+Three screen-level headings render three visual treatments (dashboard greeting: Fraunces headlineMedium centered Normal; Transactions title: Fraunces headlineMedium left Bold; Settings bank-connections header: Inter titleLarge). The design language §2.2 governs font families and M3 role mappings but defines no heading classes; the semantic layer is already unified (`screenHeading` modifier, `SemanticsContractTest`-enforced), but no shared visual component exists — each surface composes its own `Text`. The Settings case is a *different heading level* (a section header in its spec'd header-row pattern), not drift within the screen-title class; the genuine inconsistency is the two screen-title treatments. Additionally, the dashboard's title text "Welcome, {username}!" is a first-iteration remnant (it predates the account overview; the username is the `.env` credential, not a user-meaningful name).
 
 ## Goals / Non-Goals
 
-**Goals:** one screen-title class with one treatment, rendered through one shared component; the class distinction to section headers written down as deliberate hierarchy.
+**Goals:** one screen-title class with one treatment, rendered through one shared component; the class distinction to section headers written down as deliberate hierarchy; the dashboard title text becomes "Dashboard" (mirroring the tab entry).
 
-**Non-Goals:** section-header restyling, body-text hierarchy, wizard eyebrow/one-liner chrome (they keep their treatments — they are chrome, not titles), any semantics change (the `screenHeading` contract is unchanged).
+**Non-Goals:** section-header restyling, body-text hierarchy, wizard eyebrow/one-liner chrome (they keep their treatments — they are chrome, not titles), the hero's own composition beneath the dashboard title, any semantics change (the `screenHeading` contract is unchanged).
 
 ## Decisions
 
 ### D1 — Two heading classes, not one
 
-Screen title (Fraunces `headlineMedium` 28sp Bold, left, `onBackground`, through `ScreenTitle`) vs. section header (Inter `titleLarge` 22sp in the established header-row pattern). The existing section-header treatment is correct hierarchy, so it is pinned as a class rather than eliminated — the defect was intra-class drift (two screen-title treatments), not the inter-class distinction. Alternative (one class for everything) rejected: it would flatten screen/section hierarchy and force a Fraunces restyle of working section headers.
+Screen title (Fraunces `headlineMedium` 28sp Bold — later ruled SemiBold per D7 — left, `onBackground`, through `ScreenTitle`) vs. section header (Inter `titleLarge` 22sp in the established header-row pattern). The existing section-header treatment is correct hierarchy, so it is pinned as a class rather than eliminated — the defect was intra-class drift (two screen-title treatments), not the inter-class distinction. Alternative (one class for everything) rejected: it would flatten screen/section hierarchy and force a Fraunces restyle of working section headers.
 
 ### D2 — The screen-title treatment: Transactions' parameters, not a new invention
 
-Fraunces `headlineMedium` Bold left matches the Transactions title — the newest surface, built closest to current design-language thinking — and Fraunces headline is §2.2's mapping for headlines. The dashboard's centered Normal greeting is retired (user ruling: unify everything, no ceremony exception); its centered container composition (hero centered beneath it) stays untouched — only the title's class treatment changes, and the hero's own composition is out of scope here. Weight: Bold, because a screen title is the strongest typographic element of a surface at 28sp and Normal-weight Fraunces at that size reads lighter than the Inter titleMedium density around it.
+Fraunces `headlineMedium` Bold left matches the Transactions title — the newest surface, built closest to current design-language thinking — and Fraunces headline is §2.2's mapping for headlines. The dashboard's centered Normal "Welcome, {username}!" greeting is retired on both counts (user rulings: unify everything, no ceremony exception; and the title text becomes "Dashboard", mirroring the tab entry — the personalization used the .env credential, a first-iteration remnant); its centered container composition (hero centered beneath it) stays untouched — only the title's class treatment and text change, and the hero's own composition is out of scope here. Weight: Bold, because a screen title is the strongest typographic element of a surface at 28sp and Normal-weight Fraunces at that size reads lighter than the Inter titleMedium density around it. (Superseded by D7's review-pass ruling: SemiBold — the Bold letterforms read heavy and lost legibility; the dominance argument stands, the weight one step down the same axis.)
 
 ### D3 — One shared component, no styling parameters
 
@@ -28,11 +28,23 @@ Fraunces `headlineMedium` Bold left matches the Transactions title — the newes
 
 The WizardScaffold spec currently pins its title to `headlineMedium` in `primary` (ink-navy). The unified class uses `onBackground` like every other screen title. The wizard title is a screen title in a full-page chrome-less surface; giving it the standard color removes the last per-surface color opinion. `primary` remains available to chrome elements (the progress indicator, buttons).
 
+### D5 — Two documented non-members (user rulings)
+
+The login/callback surfaces' "BankTeller" heading is the **brand wordmark** (§6.4's lockup) — brand chrome carrying heading semantics, not a screen title: it keeps its centered lockup and is enumerated out of the class. The legal pages' document titles keep their Fraunces `headlineLarge` letterhead treatment (§6.5) as the class's ONE documented size exception — public letterhead surfaces, a size exception within the class's domain but not a routing member (their direct `screenHeading` compositions are preserved; `ScreenTitle` has no styling parameters and cannot express headlineLarge). The sandbox credentials screen's bank identity header, by contrast, IS a screen title (currently `headlineSmall` — a fourth divergent treatment) and migrates into the class.
+
+### D6 — Standardized page structure (review-pass ruling)
+
+The title shift on tab switch exposed the same disease as the heading drift: each surface hand-composes its padding/spacer stack. The cure is the same consolidation pattern: a pinned inset contract (screenPadding horizontal, one shared top inset, Dimens.md title-to-content) implemented as one shared scaffold piece — surfaces cannot hand-compose a divergent inset. Alternative (per-surface fixes) rejected: it re-patches symptoms while leaving the mechanism that produced the drift.
+
+### D7 — SemiBold and alphabetical currency order (review-pass rulings)
+
+The weight: Fraunces Bold at 28sp read heavy — letters lost legibility; SemiBold (600) is one step down the same axis, uniform via the class. The currency order: alphabetical by ISO code as the single app-wide convention — the EUR-first rule was a dashboard-local opinion that produced cross-surface disagreement on identical figures; alphabetical is derivation-free (no privileged currency) and matches the already-shipped Transactions behavior.
+
 ## Risks / Trade-offs
 
-- [The dashboard loses its centered greeting; the composition reads more utilitarian] → user-ruled ("unify everything"); the hero below keeps its established centered composition, so the surface keeps its visual anchor.
+- [The dashboard loses its centered greeting and its personalization; the composition reads more utilitarian] → user-ruled ("unify everything" + the "Dashboard" title text): the title names the surface like every other screen, the hero below keeps its established centered composition, so the surface keeps its visual anchor; "greeting" references elsewhere in specs and the design language denote this element (the dashboard title).
 - [`SemanticsContractTest` and surfaces' existing heading assertions may reference the old treatments] → the semantics contract is unchanged (still `screenHeading`); the test extends to assert `ScreenTitle` usage; visual assertions are updated in the same task.
-- [Surfaces not enumerated (login headline, callback title, legal document titles) may hide divergent treatments] → resolved by user ruling: the login/callback headings are the **brand wordmark** (§6.4's lockup — chrome, not screen titles) and are scoped OUT of the class (their centered lockup and heading semantics are unchanged); the legal pages' document titles keep their `headlineLarge` letterhead treatment as the class's one documented exception (§6.5 — public letterhead surfaces; semantics unchanged). The DESIGN-LANGUAGE sections pinning these treatments (§5's wizard title primary, §6.4's lockups, §6.5's letterhead) are amended by task 1.2 so the doc matches the class system (the wizard §5 diagram's "Title (headlineMedium, primary)" annotation retires with D4; §6.4/§6.5 gain the scoping notes). The sandbox credentials screen's bank identity header (currently `headlineSmall` — a fourth divergent treatment) is classified as a screen title and migrates with the sweep.
+- [Surfaces not enumerated may hide divergent treatments] → resolved by user ruling (D5): the wordmark and the legal letterhead are scoped out; the DESIGN-LANGUAGE sections pinning these treatments (§5's wizard title primary, §6.4's lockups, §6.5's letterhead) are amended by task 1.2 so the doc matches the class system. The sandbox credentials screen's bank identity header is classified as a screen title and migrates with the sweep.
 
 ## Migration Plan
 
