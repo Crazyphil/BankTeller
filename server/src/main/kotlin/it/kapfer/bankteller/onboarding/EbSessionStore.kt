@@ -311,6 +311,12 @@ class EbSessionStore(private val database: BankTellerDatabase) {
                         )
                     }
                     database.balancesQueries.deleteSyncLogsBySessionIds(oldSessionIds)
+                    // The old runs' transaction references null out through the
+                    // transactions.sync_log_id FK (ON DELETE SET NULL): matched
+                    // accounts keep their history (the account re-point above
+                    // carries it), the first-recording run is historical
+                    // metadata only, so nothing here may delete a transaction
+                    // or fail on the reference.
                     // Review finding 1: the superseded session's outcome
                     // rows must go WITH its sync_log rows — or the
                     // re-pointed accounts' latest outcomes would still read
@@ -340,6 +346,12 @@ class EbSessionStore(private val database: BankTellerDatabase) {
                 .executeAsList()
                 .map { it.id }
             if (accountIds.isNotEmpty()) {
+                // Transaction rows are explicit children of the account here
+                // (the account FK would cascade them, but the remove-connection
+                // contract names them — delete them in this same transaction
+                // before the account rows go, so the set is complete even if
+                // FK enforcement were ever off).
+                database.transactionsQueries.deleteTransactionsBySessionId(sessionRowId)
                 database.balancesQueries.deleteBalancesByAccountIds(accountIds)
             }
             database.ebSessionsQueries.deleteAccountsBySessionId(sessionRowId)
@@ -379,6 +391,7 @@ class EbSessionStore(private val database: BankTellerDatabase) {
         database.transaction {
             for (accountId in accountIds) {
                 if (database.ebSessionsQueries.deleteLocalCopyAccountById(accountId).value > 0L) {
+                    database.transactionsQueries.deleteTransactionsByAccountIds(listOf(accountId))
                     database.balancesQueries.deleteBalancesByAccountIds(listOf(accountId))
                     // Outcome rows go with the account (manual-verification 8.10
                     // audit finding — same orphan rationale as the session
@@ -396,6 +409,7 @@ class EbSessionStore(private val database: BankTellerDatabase) {
         database.transaction {
             deleted = database.ebSessionsQueries.deleteLocalCopyAccountById(accountId).value > 0L
             if (deleted) {
+                database.transactionsQueries.deleteTransactionsByAccountIds(listOf(accountId))
                 database.balancesQueries.deleteBalancesByAccountIds(listOf(accountId))
             }
         }

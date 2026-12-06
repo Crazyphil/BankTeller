@@ -1,5 +1,7 @@
 package it.kapfer.bankteller.ui.components
 
+import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -233,6 +235,105 @@ class LedgerScrollbarTest {
     }
 
     // ------------------------------------------------------------------
+    // Pinned-sticky-header anchor heuristic (the 9.3 re-test finding —
+    // the Transactions timeline is the app's ONLY sticky-header list,
+    // and its thumb was glued to the track top: a pinned header stays
+    // first in visibleItemsInfo at a frozen offset, freezing offsetPx).
+    // ------------------------------------------------------------------
+
+    @Test
+    fun stickyAnchor_continuousLayoutAnchorsOnFirstItem() {
+        // Normal layout: the second item's top == the first item's bottom,
+        // indices adjacent — the first item is floating, anchor 0.
+        assertEquals(
+            0,
+            stickyHeaderAnchorIndex(
+                firstIndex = 5,
+                firstOffset = -30,
+                firstSize = 80,
+                secondIndex = 6,
+                secondOffset = 50,
+            ),
+        )
+    }
+
+    @Test
+    fun stickyAnchor_pinnedByOverlapAnchorsOnFloatingItem() {
+        // The pinned header (index 0, at offset 0, 40px tall) with the
+        // content slid UNDER it: item 1 starts at 0 too (overlap — in a
+        // continuous layout it would start at 40). Anchor on item 1.
+        assertEquals(
+            1,
+            stickyHeaderAnchorIndex(
+                firstIndex = 0,
+                firstOffset = 0,
+                firstSize = 40,
+                secondIndex = 1,
+                secondOffset = 0,
+            ),
+        )
+    }
+
+    @Test
+    fun stickyAnchor_pinnedByIndexGapAnchorsOnFloatingItem() {
+        // The pinned header keeps its regular index while the list has
+        // scrolled far past it: the second visible item is NOT the
+        // immediate successor. Anchor on it.
+        assertEquals(
+            1,
+            stickyHeaderAnchorIndex(
+                firstIndex = 2,
+                firstOffset = 0,
+                firstSize = 40,
+                secondIndex = 41,
+                secondOffset = 0,
+            ),
+        )
+    }
+
+    @Test
+    fun stickyAnchor_floatingWindowAfterPinnedHeaderYieldsRealOffset() {
+        // End-to-end through the adapter: a pinned header (index 2, 40px,
+        // frozen at offset 0) over a floating window of 80px rows scrolled
+        // deep into a 100-item list. Anchoring on the pinned header would
+        // freeze offsetPx at 0 (the glued-thumb defect); anchoring on the
+        // first floating item yields a genuinely advancing offset.
+        val info = StickyTestLayoutInfo(
+            visibleItemsInfo = listOf(
+                StickyTestItemInfo(index = 2, offset = 0, size = 40),
+                StickyTestItemInfo(index = 50, offset = 0, size = 80),
+                StickyTestItemInfo(index = 51, offset = 80, size = 80),
+                StickyTestItemInfo(index = 52, offset = 160, size = 80),
+                StickyTestItemInfo(index = 53, offset = 240, size = 80),
+            ),
+            totalItemsCount = 100,
+            viewportStartOffset = 0,
+            viewportEndOffset = 400,
+        )
+        val metrics = lazyListScrollbarMetrics(info)
+        assertTrue(scrollbarHasOverflow(metrics))
+        // firstFloating offset = 50×80 − 0 (content slid under the pinned
+        // header) — a real, non-zero scroll estimate.
+        assertEquals(4_000, metrics.offsetPx)
+        // And a one-item-later window advances it (the anti-freeze pin):
+        val scrolled = lazyListScrollbarMetrics(
+            StickyTestLayoutInfo(
+                visibleItemsInfo = listOf(
+                    StickyTestItemInfo(index = 2, offset = 0, size = 40),
+                    StickyTestItemInfo(index = 51, offset = 0, size = 80),
+                    StickyTestItemInfo(index = 52, offset = 80, size = 80),
+                    StickyTestItemInfo(index = 53, offset = 160, size = 80),
+                    StickyTestItemInfo(index = 54, offset = 240, size = 80),
+                ),
+                totalItemsCount = 100,
+                viewportStartOffset = 0,
+                viewportEndOffset = 400,
+            ),
+        )
+        assertTrue(scrolled.offsetPx > metrics.offsetPx, "the estimate must ADVANCE while the header is pinned — the frozen-anchor defect")
+    }
+
+    // ------------------------------------------------------------------
     // Fade delay — touch momentum 400ms, pointer inactivity 1.2s (§6.1.4).
     // ------------------------------------------------------------------
 
@@ -246,3 +347,23 @@ class LedgerScrollbarTest {
         assertEquals(400L, scrollbarFadeDelayMs(pointerIsTouch = true))
     }
 }
+
+/**
+ * Hermetic fake of [LazyListLayoutInfo] — only the abstract members the
+ * adapter reads (visibleItemsInfo, viewport offsets, totalItemsCount);
+ * everything else carries the interface's defaults. Established
+ * no-Compose-harness pattern: the adapter is pure over the interface.
+ */
+private class StickyTestLayoutInfo(
+    override val visibleItemsInfo: List<LazyListItemInfo>,
+    override val totalItemsCount: Int,
+    override val viewportStartOffset: Int,
+    override val viewportEndOffset: Int,
+) : LazyListLayoutInfo
+
+private class StickyTestItemInfo(
+    override val index: Int,
+    override val offset: Int,
+    override val size: Int,
+    override val key: Any = "item_$index",
+) : LazyListItemInfo

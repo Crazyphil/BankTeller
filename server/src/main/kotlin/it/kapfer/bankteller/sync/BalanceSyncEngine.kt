@@ -6,6 +6,8 @@ import it.kapfer.bankteller.enablebanking.EnableBankingClient
 import it.kapfer.bankteller.enablebanking.PsuHeaders
 import it.kapfer.bankteller.enablebanking.BalancesResult
 import it.kapfer.bankteller.enablebanking.SessionResult
+import it.kapfer.bankteller.enablebanking.TransactionResource
+import it.kapfer.bankteller.enablebanking.TransactionsResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -13,6 +15,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.time.OffsetDateTime
 
 /**
@@ -105,6 +109,30 @@ internal fun isConsentExpired(validUntil: String?, nowMillis: Long = System.curr
 }
 
 /**
+ * A part of the wizard's initial import (transaction-sync task 3.2). The
+ * combined import runs both parts by default; a retry re-runs ONLY the part(s)
+ * the SPA observed as failed (spec: onboarding — wizard initial-import step:
+ * "the retry request names the failed part(s) to re-run").
+ */
+enum class ImportPart(val wireValue: String) {
+    BALANCE("balance"),
+    TRANSACTION("transaction"),
+    ;
+
+    companion object {
+        /** Both parts, in canonical order — the default for a first import. */
+        val ALL: Set<ImportPart> = setOf(BALANCE, TRANSACTION)
+
+        /** Parses the wire names a retry request names; null for an unknown value. */
+        fun fromWire(value: String): ImportPart? =
+            entries.firstOrNull { it.wireValue == value.trim().lowercase() }
+    }
+}
+
+/** The default transaction-fetch lookback for an account whose watermark is NULL (spec: design D2). */
+internal const val DEFAULT_TRANSACTION_LOOKBACK_DAYS = 90L
+
+/**
  * Single sync runner with three triggers (login, manual, background) plus the
  * wizard's initial import (type `initial`).
  *
@@ -141,6 +169,9 @@ class BalanceSyncEngine(
     private val clientFactory: () -> EnableBankingClient,
 ) {
     private val logger: Logger = LoggerFactory.getLogger(BalanceSyncEngine::class.java)
+
+    /** Per-account transaction persistence (design D3/D4; tasks 3.1/3.2). */
+    private val transactionStore = TransactionStore(database)
 
     /** Background sync interval (~6h, named constant, not configurable). */
     val backgroundIntervalMillis: Long = 6 * 60 * 60 * 1000L
@@ -245,7 +276,11 @@ class BalanceSyncEngine(
      * on the run mutex like any other run). Concurrent scoped triggers for the
      * SAME session row coalesce.
      */
-    fun triggerInitialImport(psuHeaders: PsuHeaders, nowMillis: Long = System.currentTimeMillis()): TriggerResult.Started {
+    fun triggerInitialImport(
+        psuHeaders: PsuHeaders,
+        parts: Set<ImportPart> = ImportPart.ALL,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): TriggerResult.Started {
         lastUserRunStart.set(nowMillis)
         val newest = database.ebSessionsQueries.selectNewestSession().executeAsOneOrNull()
             ?: return TriggerResult.Started(coalesced = false)
@@ -259,7 +294,7 @@ class BalanceSyncEngine(
             }
         }
         if (!admitted) return TriggerResult.Started(coalesced = true)
-        launchRun(scope, psuHeaders, "initial")
+        launchRun(scope, psuHeaders, "initial", parts)
         return TriggerResult.Started(coalesced = false)
     }
 
@@ -297,11 +332,16 @@ class BalanceSyncEngine(
         else -> false
     }
 
-    private fun launchRun(scope: RunScope, psuHeaders: PsuHeaders?, syncType: String) {
+    private fun launchRun(
+        scope: RunScope,
+        psuHeaders: PsuHeaders?,
+        syncType: String,
+        parts: Set<ImportPart> = ImportPart.ALL,
+    ) {
         try {
             CoroutineScope(Dispatchers.Default).launch {
                 try {
-                    runOnce(scope, psuHeaders, syncType)
+                    runOnce(scope, psuHeaders, syncType, parts)
                 } catch (e: Exception) {
                     logger.error("Sync run (type=$syncType, scope=$scope) failed unexpectedly", e)
                 } finally {
@@ -318,7 +358,12 @@ class BalanceSyncEngine(
      * One serialized run over [scope]'s sessions. Per-session failure
      * isolation: each session's outcome is logged independently.
      */
-    internal suspend fun runOnce(scope: RunScope, psuHeaders: PsuHeaders?, syncType: String) {
+    internal suspend fun runOnce(
+        scope: RunScope,
+        psuHeaders: PsuHeaders?,
+        syncType: String,
+        parts: Set<ImportPart> = ImportPart.ALL,
+    ) {
         runMutex.withLock {
             val client = clientFactory()
             try {
@@ -339,7 +384,7 @@ class BalanceSyncEngine(
                     }
                 }
                 for (session in sessions) {
-                    syncSession(client, session, psuHeaders, syncType)
+                    syncSession(client, session, psuHeaders, syncType, parts)
                 }
             } finally {
                 runCatching { client.close() }
@@ -363,6 +408,7 @@ class BalanceSyncEngine(
         session: Eb_sessions,
         psuHeaders: PsuHeaders?,
         syncType: String,
+        parts: Set<ImportPart>,
     ) {
         val sessionRowId = session.id
         val ebSessionId = session.session_id
@@ -373,9 +419,15 @@ class BalanceSyncEngine(
         var sawErrorCode: String? = null
         var sawConsentDead = false
         var consentDeadMessage: String? = null
-        var fetchableCount = 0
-        var successCount = 0
-        val outcomes = mutableListOf<AccountOutcome>()
+        var balanceFetchableCount = 0
+        var balanceSuccessCount = 0
+        var transactionAttemptCount = 0
+        var transactionSuccessCount = 0
+        val balanceOutcomes = mutableListOf<AccountOutcome>()
+        val transactionOutcomes = mutableListOf<AccountOutcome>()
+        val fetchedTransactions = mutableListOf<FetchedAccountTransactions>()
+        val runBalances = ImportPart.BALANCE in parts
+        val runTransactions = ImportPart.TRANSACTION in parts
 
         // Race guard (remove-during-sync): the session may have been removed
         // between this run's snapshot and its sync — skip it entirely (no
@@ -458,57 +510,82 @@ class BalanceSyncEngine(
                 logger.info("Sync (type=$syncType): account ${account.id} removed mid-run — skipping its fetch")
                 continue
             }
-            fetchableCount++
-            when (val result = client.getBalances(uid, psuHeaders)) {
-                is BalancesResult.Ok -> {
-                    val selected = selectBookedBalance(result.balances)
-                    if (selected != null) {
-                        val amount = selected.balanceAmount?.amount
-                        val currency = selected.balanceAmount?.currency
-                        if (amount == null || currency == null) {
-                            // Malformed entry: HTTP 200 but the selected
-                            // balance carries no amount/currency. Without
-                            // this message the run would log `error` with a
-                            // null error_message (successCount < fetchable)
-                            // — undiagnosable.
-                            val message = "Malformed balance entry for account $uid (missing amount/currency)"
-                            sawError = sawError ?: message
-                            outcomes.add(
-                                AccountOutcome(
-                                    accountId = account.id,
-                                    status = OUTCOME_ERROR,
-                                    bin = ErrorBin.TRANSIENT,
-                                    errorCode = null,
-                                    errorMessage = message,
-                                    fetchedAt = System.currentTimeMillis(),
+
+            // 2a. Balance fetch (unchanged behavior; skipped on a part-scoped
+            //     retry that names only the transaction part).
+            if (runBalances) {
+                balanceFetchableCount++
+                when (val result = client.getBalances(uid, psuHeaders)) {
+                    is BalancesResult.Ok -> {
+                        val selected = selectBookedBalance(result.balances)
+                        if (selected != null) {
+                            val amount = selected.balanceAmount?.amount
+                            val currency = selected.balanceAmount?.currency
+                            if (amount == null || currency == null) {
+                                // Malformed entry: HTTP 200 but the selected
+                                // balance carries no amount/currency. Without
+                                // this message the run would log `error` with a
+                                // null error_message (successCount < fetchable)
+                                // — undiagnosable.
+                                val message = "Malformed balance entry for account $uid (missing amount/currency)"
+                                sawError = sawError ?: message
+                                balanceOutcomes.add(
+                                    AccountOutcome(
+                                        accountId = account.id,
+                                        status = OUTCOME_ERROR,
+                                        bin = ErrorBin.TRANSIENT,
+                                        errorCode = null,
+                                        errorMessage = message,
+                                        fetchedAt = System.currentTimeMillis(),
+                                    )
                                 )
-                            )
-                            logger.warn(
-                                "Sync (type=$syncType): balance entry for account $uid missing amount/currency"
-                            )
+                                logger.warn(
+                                    "Sync (type=$syncType): balance entry for account $uid missing amount/currency"
+                                )
+                            } else {
+                                // Race guard re-check BEFORE the write (the EB call
+                                // above took time — the account/session may have been
+                                // removed in between). A skipped write is a no-op,
+                                // never a run failure.
+                                if (database.ebSessionsQueries.selectSessionById(sessionRowId).executeAsOneOrNull() == null) {
+                                    logger.info("Sync (type=$syncType): session $sessionRowId removed mid-run — skipping its remaining accounts")
+                                    return
+                                }
+                                if (database.ebSessionsQueries.selectAccountById(account.id).executeAsOneOrNull() == null) {
+                                    logger.info("Sync (type=$syncType): account ${account.id} removed mid-run — skipping its balance upsert")
+                                    continue
+                                }
+                                database.balancesQueries.upsertBalance(
+                                    account_id = account.id,
+                                    balance_amount = amount,
+                                    currency = currency,
+                                    balance_type = selected.balanceType ?: "",
+                                    reference_date = selected.referenceDate,
+                                    fetched_at = System.currentTimeMillis(),
+                                )
+                                balanceSuccessCount++
+                                balanceOutcomes.add(
+                                    AccountOutcome(
+                                        accountId = account.id,
+                                        status = OUTCOME_SUCCESS,
+                                        bin = null,
+                                        errorCode = null,
+                                        errorMessage = null,
+                                        fetchedAt = System.currentTimeMillis(),
+                                    )
+                                )
+                            }
                         } else {
-                            // Race guard re-check BEFORE the write (the EB call
-                            // above took time — the account/session may have been
-                            // removed in between). A skipped write is a no-op,
-                            // never a run failure.
-                            if (database.ebSessionsQueries.selectSessionById(sessionRowId).executeAsOneOrNull() == null) {
-                                logger.info("Sync (type=$syncType): session $sessionRowId removed mid-run — skipping its remaining accounts")
-                                return
-                            }
-                            if (database.ebSessionsQueries.selectAccountById(account.id).executeAsOneOrNull() == null) {
-                                logger.info("Sync (type=$syncType): account ${account.id} removed mid-run — skipping its balance upsert")
-                                continue
-                            }
-                            database.balancesQueries.upsertBalance(
-                                account_id = account.id,
-                                balance_amount = amount,
-                                currency = currency,
-                                balance_type = selected.balanceType ?: "",
-                                reference_date = selected.referenceDate,
-                                fetched_at = System.currentTimeMillis(),
-                            )
-                            successCount++
-                            outcomes.add(
+                            // Successful fetch with zero entries: EB
+                            // authoritatively reports no balances for this
+                            // account (e.g. a fresh sandbox account with no
+                            // activity). Not an error — the fetch succeeded,
+                            // there is simply nothing to upsert. The account
+                            // renders without a balance line; the run can still
+                            // be recorded success (spec: success when all
+                            // fetchable accounts succeeded).
+                            balanceSuccessCount++
+                            balanceOutcomes.add(
                                 AccountOutcome(
                                     accountId = account.id,
                                     status = OUTCOME_SUCCESS,
@@ -519,17 +596,85 @@ class BalanceSyncEngine(
                                 )
                             )
                         }
-                    } else {
-                        // Successful fetch with zero entries: EB
-                        // authoritatively reports no balances for this
-                        // account (e.g. a fresh sandbox account with no
-                        // activity). Not an error — the fetch succeeded,
-                        // there is simply nothing to upsert. The account
-                        // renders without a balance line; the run can still
-                        // be recorded success (spec: success when all
-                        // fetchable accounts succeeded).
-                        successCount++
-                        outcomes.add(
+                    }
+                    is BalancesResult.Error -> {
+                        val bin = classifyErrorBin(result.errorCode, result.statusCode, consentExpired)
+                        when (bin) {
+                            ErrorBin.RATE_LIMITED -> sawRateLimited = true
+                            ErrorBin.CONSENT_DEAD -> {
+                                sawConsentDead = true
+                                // Consent-dead evidence outranks any earlier
+                                // transient code (see the getSession branch).
+                                sawErrorCode = result.errorCode
+                            }
+                            // CONSENT_EXPIRED is a re-authorization-required
+                            // consent state, but the fetch itself failed exactly
+                            // like a transient error for the RUN STATUS (run-header
+                            // semantics stay unchanged, task 2.4): the transient
+                            // detail is still recorded.
+                            ErrorBin.CONSENT_EXPIRED,
+                            ErrorBin.TRANSIENT ->
+                                sawError = sawError ?: "HTTP ${result.statusCode ?: "n/a"}: ${result.message}"
+                        }
+                        if (sawErrorCode == null) sawErrorCode = result.errorCode
+                        balanceOutcomes.add(
+                            AccountOutcome(
+                                accountId = account.id,
+                                status = if (bin == ErrorBin.RATE_LIMITED) OUTCOME_RATE_LIMITED else OUTCOME_ERROR,
+                                bin = bin,
+                                errorCode = result.errorCode,
+                                errorMessage = result.message,
+                                fetchedAt = System.currentTimeMillis(),
+                            )
+                        )
+                        logger.warn(
+                            "Sync (type=$syncType): getBalances failed for account $uid: ${result.statusCode} ${result.message}"
+                        )
+                    }
+                }
+            }
+
+            // 2b. Transaction fetch (transaction-sync task 3.1 / design D1):
+            //     strategy=default with the account's booking_date watermark as
+            //     date_from (null → 90-day lookback); the wizard's `initial` run
+            //     is the full-history carve-out (strategy=longest, no date_from,
+            //     design D2). The fully paginated result is buffered: it is
+            //     applied below once the run's sync_log id exists, and the
+            //     watermark advances only after that successful apply.
+            if (runTransactions) {
+                // Race guard re-check before the transaction fetch (the balance
+                // call above took time) — a removed account/session is a no-op.
+                if (database.ebSessionsQueries.selectSessionById(sessionRowId).executeAsOneOrNull() == null) {
+                    logger.info("Sync (type=$syncType): session $sessionRowId removed mid-run — skipping its remaining accounts")
+                    return
+                }
+                if (database.ebSessionsQueries.selectAccountById(account.id).executeAsOneOrNull() == null) {
+                    logger.info("Sync (type=$syncType): account ${account.id} removed mid-run — skipping its transaction fetch")
+                    continue
+                }
+                transactionAttemptCount++
+                val dateFrom = transactionFetchDateFrom(account.transaction_watermark, syncType)
+                val strategy = if (syncType == SYNC_TYPE_INITIAL) {
+                    TRANSACTIONS_STRATEGY_LONGEST
+                } else {
+                    TRANSACTIONS_STRATEGY_DEFAULT
+                }
+                when (
+                    val result = client.getTransactions(
+                        accountUid = uid,
+                        dateFrom = dateFrom,
+                        dateTo = null,
+                        transactionStatus = null,
+                        strategy = strategy,
+                        psuHeaders = psuHeaders,
+                    )
+                ) {
+                    is TransactionsResult.Ok -> {
+                        fetchedTransactions.add(
+                            FetchedAccountTransactions(account.id, result.transactions, dateFrom),
+                        )
+                        transactionSuccessCount++
+                        transactionOutcomes.add(
                             AccountOutcome(
                                 accountId = account.id,
                                 status = OUTCOME_SUCCESS,
@@ -540,52 +685,59 @@ class BalanceSyncEngine(
                             )
                         )
                     }
-                }
-                is BalancesResult.Error -> {
-                    val bin = classifyErrorBin(result.errorCode, result.statusCode, consentExpired)
-                    when (bin) {
-                        ErrorBin.RATE_LIMITED -> sawRateLimited = true
-                        ErrorBin.CONSENT_DEAD -> {
-                            sawConsentDead = true
-                            // Consent-dead evidence outranks any earlier
-                            // transient code (see the getSession branch).
-                            sawErrorCode = result.errorCode
+                    is TransactionsResult.Error -> {
+                        val bin = classifyErrorBin(result.errorCode, result.statusCode, consentExpired)
+                        when (bin) {
+                            ErrorBin.RATE_LIMITED -> sawRateLimited = true
+                            ErrorBin.CONSENT_DEAD -> {
+                                sawConsentDead = true
+                                sawErrorCode = result.errorCode
+                            }
+                            // Same run-status semantics as the balance branch:
+                            // consent-expired/transient both carry the detail
+                            // but feed the run's error status.
+                            ErrorBin.CONSENT_EXPIRED,
+                            ErrorBin.TRANSIENT ->
+                                sawError = sawError ?: "HTTP ${result.statusCode ?: "n/a"}: ${result.message}"
                         }
-                        // CONSENT_EXPIRED is a re-authorization-required
-                        // consent state, but the fetch itself failed exactly
-                        // like a transient error for the RUN STATUS (run-header
-                        // semantics stay unchanged, task 2.4): the transient
-                        // detail is still recorded.
-                        ErrorBin.CONSENT_EXPIRED,
-                        ErrorBin.TRANSIENT ->
-                            sawError = sawError ?: "HTTP ${result.statusCode ?: "n/a"}: ${result.message}"
-                    }
-                    if (sawErrorCode == null) sawErrorCode = result.errorCode
-                    outcomes.add(
-                        AccountOutcome(
-                            accountId = account.id,
-                            status = if (bin == ErrorBin.RATE_LIMITED) OUTCOME_RATE_LIMITED else OUTCOME_ERROR,
-                            bin = bin,
-                            errorCode = result.errorCode,
-                            errorMessage = result.message,
-                            fetchedAt = System.currentTimeMillis(),
+                        if (sawErrorCode == null) sawErrorCode = result.errorCode
+                        transactionOutcomes.add(
+                            AccountOutcome(
+                                accountId = account.id,
+                                status = if (bin == ErrorBin.RATE_LIMITED) OUTCOME_RATE_LIMITED else OUTCOME_ERROR,
+                                bin = bin,
+                                errorCode = result.errorCode,
+                                errorMessage = result.message,
+                                fetchedAt = System.currentTimeMillis(),
+                            )
                         )
-                    )
-                    logger.warn(
-                        "Sync (type=$syncType): getBalances failed for account $uid: ${result.statusCode} ${result.message}"
-                    )
+                        logger.warn(
+                            "Sync (type=$syncType): getTransactions failed for account $uid: ${result.statusCode} ${result.message}"
+                        )
+                    }
                 }
             }
         }
 
-        // 3. Log the run at completion (status final at insert time). The
-        //    consent-dead evidence is carried by the recorded error_code —
-        //    the read path derives the per-bank consent_broken flag from the
-        //    most recent erroring run (spec: balance-sync sync log).
+        // 3. Classify the run at completion (status final at insert time). The
+        //    consent-dead evidence is carried by the recorded error_code — the
+        //    read path derives the per-bank consent_broken flag from the most
+        //    recent erroring run (spec: balance-sync sync log). Mixed outcomes
+        //    span BOTH fetch kinds (spec: transaction fetching in sync runs):
+        //    success requires every fetchable account to succeed at BOTH kinds;
+        //    a rate-limited transaction fetch records the run `rate_limited`
+        //    and arms the same per-session skip. A part-scoped initial-import
+        //    retry only judges the part(s) it actually ran.
+        val balancesOk = !runBalances ||
+            balanceFetchableCount == 0 ||
+            balanceSuccessCount == balanceFetchableCount
+        val transactionsOk = !runTransactions ||
+            transactionAttemptCount == 0 ||
+            transactionSuccessCount == transactionAttemptCount
         val status = when {
             sawRateLimited -> "rate_limited"
             sawError != null -> "error"
-            fetchableCount == 0 || successCount == fetchableCount -> "success"
+            balancesOk && transactionsOk -> "success"
             else -> "error"
         }
         val errorMessage = when {
@@ -613,34 +765,28 @@ class BalanceSyncEngine(
         // propagate to the outcome row of each of the session's in-consent
         // accounts for that run ... overwrites the account's own fetch outcome
         // for the run"). consent_dead wins over consent_expired: the parsed
-        // code is the more specific evidence (same remedy).
+        // code is the more specific evidence (same remedy). Applies per-kind:
+        // both the balance and transaction outcomes of the account-run carry
+        // the session condition.
         val sessionConsentBin = when {
             sawConsentDead -> ErrorBin.CONSENT_DEAD
             consentExpired -> ErrorBin.CONSENT_EXPIRED
             else -> null
         }
-        val finalOutcomes = if (sessionConsentBin == null) {
-            outcomes
-        } else {
-            outcomes.map { outcome ->
-                when (sessionConsentBin) {
-                    ErrorBin.CONSENT_DEAD -> outcome.copy(
-                        status = OUTCOME_ERROR,
-                        bin = ErrorBin.CONSENT_DEAD,
-                        errorCode = sawErrorCode ?: outcome.errorCode,
-                        errorMessage = outcome.errorMessage ?: consentDeadMessage
-                            ?: "Session consent ended (${sawErrorCode ?: "consent-dead code observed"})",
-                    )
-                    ErrorBin.CONSENT_EXPIRED -> outcome.copy(
-                        status = OUTCOME_ERROR,
-                        bin = ErrorBin.CONSENT_EXPIRED,
-                        errorMessage = outcome.errorMessage
-                            ?: "Session consent expired (valid_until=$validUntil)",
-                    )
-                    else -> outcome
-                }
-            }
-        }
+        val finalBalanceOutcomes = applySessionConsent(
+            outcomes = balanceOutcomes,
+            sessionConsentBin = sessionConsentBin,
+            consentDeadCode = sawErrorCode,
+            consentDeadMessage = consentDeadMessage,
+            validUntil = validUntil,
+        )
+        val finalTransactionOutcomes = applySessionConsent(
+            outcomes = transactionOutcomes,
+            sessionConsentBin = sessionConsentBin,
+            consentDeadCode = sawErrorCode,
+            consentDeadMessage = consentDeadMessage,
+            validUntil = validUntil,
+        )
 
         // Race guard (remove-during-sync): the session may have been removed
         // since this run's snapshot — with FK enforcement on, a sync_log
@@ -651,12 +797,23 @@ class BalanceSyncEngine(
             logger.info("Sync (type=$syncType): session $sessionRowId removed mid-run — sync-log write skipped")
             return
         }
-        // One transaction: the run header + its outcome rows + the rate-limit
-        // skip-state update land together. insertSyncLog returns the
-        // affected-row count (like insertSession), so the header id is looked
-        // up by a follow-up query — the session's highest sync_log id, which is
-        // unambiguously this row (runs are serialized on the run mutex and the
-        // insert immediately precedes the lookup inside this transaction).
+        // One transaction: the run header + the transaction applies/watermark
+        // advances + both kinds' outcome rows + the rate-limit skip-state update
+        // land together. insertSyncLog returns the affected-row count (like
+        // insertSession), so the header id is looked up by a follow-up query —
+        // the session's highest sync_log id, which is unambiguously this row
+        // (runs are serialized on the run mutex and the insert immediately
+        // precedes the lookup inside this transaction). The buffered transaction
+        // fetches are applied here because they need that run id (the row's
+        // first-recording run reference).
+        //
+        // Race guard re-check to the last moment: an account removed between the
+        // fetch and this write is skipped (no store apply, no outcome row, no
+        // dangling FK), never a constraint failure.
+        val liveAccountIds = accounts.asSequence()
+            .filter { database.ebSessionsQueries.selectAccountById(it.id).executeAsOneOrNull() != null }
+            .map { it.id }
+            .toSet()
         database.transaction {
             database.balancesQueries.insertSyncLog(
                 session_id = sessionRowId,
@@ -670,7 +827,22 @@ class BalanceSyncEngine(
             val syncLogId = database.balancesQueries
                 .selectLatestSyncLogIdBySessionId(sessionRowId)
                 .executeAsOne()
-            for (outcome in finalOutcomes) {
+            // Transactions ride the run AFTER the header exists (task 3.1).
+            // Full success = all pages fetched (client Ok) + the store applied;
+            // the watermark is advanced only here, so a fetch failure can never
+            // partially advance it.
+            for (fetched in fetchedTransactions) {
+                if (fetched.accountId !in liveAccountIds) continue
+                transactionStore.applyFetchedTransactions(
+                    accountId = fetched.accountId,
+                    syncLogId = syncLogId,
+                    resources = fetched.resources,
+                    window = TransactionStore.FetchWindow(from = fetched.dateFrom),
+                )
+                advanceTransactionWatermark(fetched.accountId, fetched.resources)
+            }
+            for (outcome in finalBalanceOutcomes) {
+                if (outcome.accountId !in liveAccountIds) continue
                 database.syncOutcomesQueries.insertSyncOutcome(
                     sync_log_id = syncLogId,
                     account_id = outcome.accountId,
@@ -681,9 +853,26 @@ class BalanceSyncEngine(
                     fetched_at = outcome.fetchedAt,
                 )
             }
-            // A rate-limited outcome arms the skip for subsequent manual/login
-            // runs. A background run never arms it (it just cleared the skip at
-            // inclusion): the next background run is the only honest horizon.
+            // The transaction outcome is an INDEPENDENT row of the same
+            // account-run: it never overwrites the balance outcome (spec:
+            // database — transactions tables; task 3.1).
+            for (outcome in finalTransactionOutcomes) {
+                if (outcome.accountId !in liveAccountIds) continue
+                database.syncOutcomesQueries.insertSyncOutcomeOfKind(
+                    sync_log_id = syncLogId,
+                    account_id = outcome.accountId,
+                    status = outcome.status,
+                    error_bin = outcome.bin?.wireValue,
+                    error_code = outcome.errorCode,
+                    error_message = outcome.errorMessage,
+                    fetched_at = outcome.fetchedAt,
+                    kind = TRANSACTION_OUTCOME_KIND,
+                )
+            }
+            // A rate-limited outcome (either fetch kind) arms the skip for
+            // subsequent manual/login runs. A background run never arms it (it
+            // just cleared the skip at inclusion): the next background run is
+            // the only honest horizon.
             if (syncType != "background" && finalStatus == "rate_limited") {
                 database.ebSessionsQueries.setSessionRateLimitSkip(1L, sessionRowId)
             }
@@ -691,10 +880,82 @@ class BalanceSyncEngine(
     }
 
     /**
-     * Booked-balance selection: prefer the booked balance (Berlin Group
-     * `CLBD` — closing booked), otherwise the first entry. The full balance
-     * list is never stored.
+     * Applies the session-level consent condition (consent-dead outranks
+     * consent-expired) to one kind's per-account outcomes. Returns the input
+     * unchanged when no session condition applies.
      */
+    private fun applySessionConsent(
+        outcomes: List<AccountOutcome>,
+        sessionConsentBin: ErrorBin?,
+        consentDeadCode: String?,
+        consentDeadMessage: String?,
+        validUntil: String?,
+    ): List<AccountOutcome> {
+        if (sessionConsentBin == null) return outcomes
+        return outcomes.map { outcome ->
+            when (sessionConsentBin) {
+                ErrorBin.CONSENT_DEAD -> outcome.copy(
+                    status = OUTCOME_ERROR,
+                    bin = ErrorBin.CONSENT_DEAD,
+                    errorCode = consentDeadCode ?: outcome.errorCode,
+                    errorMessage = outcome.errorMessage ?: consentDeadMessage
+                        ?: "Session consent ended (${consentDeadCode ?: "consent-dead code observed"})",
+                )
+                ErrorBin.CONSENT_EXPIRED -> outcome.copy(
+                    status = OUTCOME_ERROR,
+                    bin = ErrorBin.CONSENT_EXPIRED,
+                    errorMessage = outcome.errorMessage
+                        ?: "Session consent expired (valid_until=$validUntil)",
+                )
+                else -> outcome
+            }
+        }
+    }
+
+    /**
+     * `date_from` for an account's ongoing transaction fetch: the stored
+     * `booking_date` watermark when present, otherwise the default 90-day
+     * lookback (spec: balance-sync — transaction fetching; design D2). The
+     * wizard's `initial` run is the full-history carve-out and sends none.
+     */
+    private fun transactionFetchDateFrom(watermark: String?, syncType: String): String? {
+        if (syncType == SYNC_TYPE_INITIAL) return null
+        val stored = watermark?.trim()?.takeIf { it.isNotEmpty() }
+        return stored ?: LocalDate.now(ZoneOffset.UTC)
+            .minusDays(DEFAULT_TRANSACTION_LOOKBACK_DAYS)
+            .toString()
+    }
+
+    /**
+     * Advances the account's transaction watermark to the latest successfully
+     * fetched booked `booking_date` (pending entries never move it — task 3.1;
+     * spec: balance-sync). Never moves backwards: an equal/older maximum leaves
+     * the stored cursor untouched.
+     *
+     * Future-dated rows are excluded from the max (review finding B3): the
+     * data model deliberately supports future-dated entries (`SCHD`/`BOOK` —
+     * the transaction overview's future zone), and whichever future date a row
+     * carries must never become `date_from` of the next ongoing fetch — EB
+     * rejects a future `date_from` with `DATE_FROM_IN_FUTURE`, failing that
+     * account's transaction fetch on EVERY run until the calendar passes the
+     * stored date. The advance is therefore capped at today (UTC); a fetch
+     * whose rows are ALL beyond today leaves the cursor untouched.
+     */
+    private fun advanceTransactionWatermark(accountId: Long, resources: List<TransactionResource>) {
+        val today = LocalDate.now(ZoneOffset.UTC).toString()
+        val latest = resources.asSequence()
+            .filter { it.status?.trim()?.uppercase() != TransactionStore.PENDING_STATUS }
+            .mapNotNull { it.bookingDate?.trim()?.takeIf { date -> date.isNotEmpty() } }
+            .filter { it <= today }
+            .maxOrNull() ?: return
+        val existing = database.ebSessionsQueries
+            .selectAccountById(accountId)
+            .executeAsOneOrNull()
+            ?.transaction_watermark
+        if (existing == null || latest > existing) {
+            database.ebSessionsQueries.updateAccountTransactionWatermark(latest, accountId)
+        }
+    }
     private fun selectBookedBalance(
         entries: List<it.kapfer.bankteller.enablebanking.BalanceEntry>,
     ): it.kapfer.bankteller.enablebanking.BalanceEntry? {
@@ -712,6 +973,19 @@ class BalanceSyncEngine(
         val fetchedAt: Long,
     )
 
+    /**
+     * A successfully fetched account's buffered transaction result, applied
+     * once the run's `sync_log` header id exists (task 3.1).
+     *
+     * @param dateFrom the `date_from` the fetch used (null for the initial
+     *   full-history hoover); passed as the store's content-hash window anchor.
+     */
+    private data class FetchedAccountTransactions(
+        val accountId: Long,
+        val resources: List<TransactionResource>,
+        val dateFrom: String?,
+    )
+
     companion object {
         /** Berlin Group closing booked balance type. */
         const val BOOKED_BALANCE_TYPE = "CLBD"
@@ -719,5 +993,15 @@ class BalanceSyncEngine(
         private const val OUTCOME_SUCCESS = "success"
         private const val OUTCOME_ERROR = "error"
         private const val OUTCOME_RATE_LIMITED = "rate_limited"
+
+        /** The wizard's initial-import run type (full-history carve-out). */
+        private const val SYNC_TYPE_INITIAL = "initial"
+
+        /** Enable Banking transaction fetch strategies (design D2). */
+        private const val TRANSACTIONS_STRATEGY_DEFAULT = "default"
+        private const val TRANSACTIONS_STRATEGY_LONGEST = "longest"
+
+        /** `sync_outcomes.kind` of a transaction fetch outcome. */
+        private const val TRANSACTION_OUTCOME_KIND = "transaction"
     }
 }

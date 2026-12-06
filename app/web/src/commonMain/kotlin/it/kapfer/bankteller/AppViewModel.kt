@@ -6,9 +6,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
 import it.kapfer.bankteller.onboarding.WizardFlowContext
 import it.kapfer.bankteller.onboarding.wizardFlowContextFor
 
@@ -24,14 +26,14 @@ import it.kapfer.bankteller.onboarding.wizardFlowContextFor
  * [checkAuth]/[checkOnboardingStatus] sets a concrete screen (Login/Dashboard/
  * Onboarding/Settings), so Loading is never a resting state.
  *
- * [Screen.Settings] (bank-connection-management D2/D3) is the second top-level
- * authenticated surface, reachable ONLY via client-side tab switching from the
- * dashboard ([AppViewModel.openSettingsTab] / [AppViewModel.openDashboardTab])
+ * [Screen.Settings] (bank-connection-management D2/D3) and [Screen.Transactions]
+ * (spec: app-navigation, transaction-sync 6.1) are top-level authenticated
+ * surfaces, reachable ONLY via client-side tab switching from the dashboard
+ * ([AppViewModel.openTransactionsTab] / [AppViewModel.openSettingsTab] / [AppViewModel.openDashboardTab])
  * — the resolver never routes there (a cold boot always lands on the resolver's
- * destination). It APPENDS at the end of the enum: the ordinal positions of the
- * pre-existing members are part of the AppViewModelSmokeTest contract.
+ * destination).
  */
-enum class Screen { Loading, Login, Onboarding, Dashboard, Settings }
+enum class Screen { Loading, Login, Onboarding, Dashboard, Transactions, Settings }
 
 /** Steps within the Enable Banking onboarding flow. */
 enum class OnboardingStep {
@@ -462,6 +464,17 @@ class AppViewModel(
         private set
 
     /**
+     * Which part(s) of the combined initial import failed (spec:
+     * onboarding — wizard import step; transaction-sync): "balance",
+     * "transaction", or both. Null = unknown (pre-change server, or no
+     * failure recorded) — the retry then re-runs the FULL import, the
+     * pre-change behavior. Drives the partial-failure copy and the retry
+     * request's `retry_parts` scoping.
+     */
+    var importFailedParts: Set<String>? by mutableStateOf(null)
+        private set
+
+    /**
      * Zero-account notice (bank-connection-management D11, spec: onboarding —
      * zero-account notice on first-connection import): armed when the
      * import step completes and the FIRST-ever connection's bank yields an
@@ -588,6 +601,79 @@ class AppViewModel(
      */
     var missingAccountsError: String? by mutableStateOf(null)
         private set
+
+    // ---------------------------------------------------------------
+    // Transactions state (spec: transaction-overview, transaction-history)
+    // ---------------------------------------------------------------
+
+    var transactionsSearchQuery: String by mutableStateOf("")
+        private set
+
+    var transactionsStatusFilter: String by mutableStateOf("all")
+        private set
+
+    var transactionsDatePreset: String by mutableStateOf("all")
+        private set
+
+    var transactionsDateFrom: String? by mutableStateOf(null)
+        private set
+
+    var transactionsDateTo: String? by mutableStateOf(null)
+        private set
+
+    // `internal set` for the 9.15 pruning tests (the
+    // sessionLivenessEvaluationBudget test-seam precedent): production
+    // code sets this only through the picker's toggle functions and the
+    // filter-reset paths.
+    var transactionsSelectedAccountIds: Set<Long>? by mutableStateOf(null)
+        internal set
+
+    var transactionsStream: List<TransactionItem> by mutableStateOf(emptyList())
+        private set
+
+    var upcomingTransactions: List<TransactionItem> by mutableStateOf(emptyList())
+        private set
+
+    var transactionsNextCursor: String? by mutableStateOf(null)
+        private set
+
+    var transactionsTotalCount: Long by mutableStateOf(0L)
+        private set
+
+    var isTransactionsLoading: Boolean by mutableStateOf(false)
+        private set
+
+    var isPagingTransactions: Boolean by mutableStateOf(false)
+        private set
+
+    /**
+     * The last transactions-load failure, cleared when a fresh load starts.
+     *
+     * Distinguishes "the load failed" from "the account has no rows": the
+     * stream stays empty for BOTH, so without this signal a failed load
+     * renders "No transactions found" indistinguishably from an empty
+     * account (review B4 — [ApiClient.getTransactions] folds transport and
+     * HTTP failures into `null`). Written only by the CURRENT load job (see
+     * the epoch guard in [loadTransactions]); cancellation is never recorded
+     * here.
+     */
+    var transactionsError: String? by mutableStateOf(null)
+        private set
+
+    /** Non-null while a transactions load job is active. */
+    private var transactionsLoadJob: Job? = null
+
+    /**
+     * Monotonic load token (review B4). Every [loadTransactions] call bumps it
+     * and captures the new value; a job whose captured token is stale — a
+     * replacement was launched while it was suspended — never writes the
+     * shared in-flight flags or [transactionsError]. Assigning the token
+     * SYNCHRONOUSLY before the launch (unlike the job identity, which is only
+     * assigned after `launch` returns) makes the guard independent of inline
+     * `Main.immediate` execution order: the replacement's prefix can no longer
+     * be clobbered by the cancelled job's `finally`.
+     */
+    private var transactionsLoadEpoch: Int = 0
 
     /** Non-null while the account polls are active. */
     private var accountsPollJob: Job? = null
@@ -1028,6 +1114,273 @@ class AppViewModel(
     // ---------------------------------------------------------------
 
     /**
+     * Client-side tab switch to the Transactions surface (spec: app-navigation,
+     * transaction-sync 6.1): pure state change — no page reload, no server round-trip.
+     */
+    fun openTransactionsTab() {
+        currentScreen = Screen.Transactions
+    }
+
+    fun updateTransactionsSearchQuery(query: String) {
+        if (transactionsSearchQuery == query) return
+        transactionsSearchQuery = query
+        loadTransactions()
+    }
+
+    fun updateTransactionsStatusFilter(status: String) {
+        if (transactionsStatusFilter == status) return
+        transactionsStatusFilter = status
+        loadTransactions()
+    }
+
+    /**
+     * Sets the transactions date filter preset. Presets: "all" (clears the
+     * filter), "today", "7d", "30d", "month", and "custom" (a user-entered
+     * range — [from]/[to] carry the ISO yyyy-MM-dd bounds and the active pill
+     * renders "From {from} to {to}"; picking any other preset replaces it).
+     */
+    fun updateTransactionsDatePreset(preset: String, from: String? = null, to: String? = null) {
+        transactionsDatePreset = preset
+        transactionsDateFrom = from
+        transactionsDateTo = to
+        loadTransactions()
+    }
+
+    /**
+     * Resolves effective selected account IDs: null falls back to all live accounts (inConsent == 1L).
+     */
+    fun effectiveSelectedAccountIds(): Set<Long> {
+        val explicit = transactionsSelectedAccountIds
+        if (explicit != null) return explicit
+        val banks = accountsData?.banks ?: return emptySet()
+        return banks.flatMap { it.accounts }
+            .filter { it.inConsent == 1L }
+            .map { it.id }
+            .toSet()
+    }
+
+    /**
+     * Toggles an individual account selection in the account picker.
+     */
+    fun toggleTransactionAccount(accountId: Long) {
+        val current = effectiveSelectedAccountIds().toMutableSet()
+        if (current.contains(accountId)) {
+            current.remove(accountId)
+        } else {
+            current.add(accountId)
+        }
+        transactionsSelectedAccountIds = current
+        loadTransactions()
+    }
+
+    /**
+     * Toggles a bank's group of accounts in the account picker.
+     * If all are selected, unchecks them; otherwise selects all of them.
+     */
+    fun toggleTransactionBankGroup(accounts: List<AccountData>) {
+        val current = effectiveSelectedAccountIds().toMutableSet()
+        val accountIds = accounts.map { it.id }
+        val allSelected = accountIds.isNotEmpty() && accountIds.all { current.contains(it) }
+        if (allSelected) {
+            current.removeAll(accountIds.toSet())
+        } else {
+            current.addAll(accountIds)
+        }
+        transactionsSelectedAccountIds = current
+        loadTransactions()
+    }
+
+    /**
+     * Toggles the "Local copies" group header (task 6.2, §6.1.11, §6.1.15).
+     * If all local copy accounts are selected, unchecks them; otherwise selects all.
+     */
+    fun toggleTransactionLocalCopiesGroup(localAccounts: List<AccountData>) {
+        val current = effectiveSelectedAccountIds().toMutableSet()
+        val localIds = localAccounts.map { it.id }
+        val allSelected = localIds.isNotEmpty() && localIds.all { current.contains(it) }
+        if (allSelected) {
+            current.removeAll(localIds.toSet())
+        } else {
+            current.addAll(localIds)
+        }
+        transactionsSelectedAccountIds = current
+        loadTransactions()
+    }
+
+    /**
+     * Resets all filters to defaults: empty search, status "all", date "all", default live accounts.
+     */
+    fun clearAllTransactionsFilters() {
+        transactionsSearchQuery = ""
+        transactionsStatusFilter = "all"
+        transactionsDatePreset = "all"
+        transactionsDateFrom = null
+        transactionsDateTo = null
+        transactionsSelectedAccountIds = null
+        loadTransactions()
+    }
+
+    /**
+     * Resets ONLY the account filter (its pill's X): back to the default
+     * live-account set (null = the effective default), everything else
+     * untouched — each filter pill removes exactly its own filter (the
+     * 9.4 manual-verification finding: the account pill's X previously
+     * cleared every filter).
+     */
+    fun resetTransactionsAccountFilter() {
+        transactionsSelectedAccountIds = null
+        loadTransactions()
+    }
+
+    /**
+     * Prunes the stored account-filter selection to accounts that exist in
+     * [data] (task 9.15, user ruling): stale ids — accounts deleted through
+     * connection removal or local-copy deletion — leave the selection
+     * whenever the accounts payload refreshes. Pruning keeps the SURVIVORS
+     * (partial loss never silently resets the filter); total loss yields
+     * the explicitly EMPTY selection, which flows into task 9.13's
+     * "No accounts selected" presentation. When pruning changes the set,
+     * the stream reloads — the pill, the picker, and the list always agree.
+     * A null selection (the default) is computed from the live payload and
+     * can never go stale, so it is left alone.
+     */
+    private fun pruneTransactionAccountSelection(data: AccountsData) {
+        val selection = transactionsSelectedAccountIds ?: return
+        val existingIds = data.banks.flatMap { it.accounts }.map { it.id }.toSet()
+        val pruned = selection.filterTo(mutableSetOf()) { it in existingIds }
+        if (pruned != selection) {
+            transactionsSelectedAccountIds = pruned
+            loadTransactions()
+        }
+    }
+
+    /**
+     * Loads transactions from GET /api/transactions.
+     *
+     * Cancellation-safe (review B4): every call cancels the in-flight load and
+     * starts a replacement — every search keystroke, filter change and account
+     * toggle comes through here. The CANCELLED job's `finally` used to clear
+     * the shared in-flight flags AFTER the replacement had already set them
+     * (on `Main.immediate` the replacement's prefix runs inline while the
+     * cancelled job's resumption is only queued), so the loading placeholder
+     * flickered away mid-load on slow networks. Every write is now guarded by
+     * the [transactionsLoadEpoch] token: only the CURRENT job mutates the
+     * flags, [transactionsError] or the stream. Cancellation itself is
+     * rethrown, never recorded as an error — it is not one.
+     */
+    fun loadTransactions(resetCursor: Boolean = true) {
+        transactionsLoadJob?.cancel()
+        val epoch = ++transactionsLoadEpoch
+        transactionsLoadJob = viewModelScope.launch {
+            if (resetCursor) {
+                isTransactionsLoading = true
+                isPagingTransactions = false
+                transactionsError = null
+            } else {
+                isPagingTransactions = true
+            }
+
+            val accountIdsList = transactionsSelectedAccountIds?.toList()
+            val effectiveAccountIds = accountIdsList ?: run {
+                val live = effectiveSelectedAccountIds()
+                // 9.13 (review B5): a null stored selection with ZERO live
+                // accounts — every account in_consent = 0 after a
+                // re-authorization dropped the live copies — resolves to the
+                // EXPLICIT EMPTY selection, never the absent parameter.
+                // Absent means "every account" server-side (local copies
+                // included) while the picker is fully unchecked (the 9.13
+                // "No accounts selected" story) — the pill/picker/list
+                // contradiction the 9.13/9.15 rulings ban. As long as at
+                // least one live account exists, the null selection keeps the
+                // live-only default.
+                if (live.isNotEmpty()) live.toList() else emptyList()
+            }
+
+            try {
+                if (resetCursor) {
+                    val upcomingJob = async {
+                        apiClient.getTransactions(
+                            accountIds = effectiveAccountIds,
+                            dateFrom = transactionsDateFrom,
+                            dateTo = transactionsDateTo,
+                            status = transactionsStatusFilter,
+                            search = transactionsSearchQuery.takeIf { it.isNotBlank() },
+                            zone = "upcoming",
+                        )
+                    }
+                    val mainJob = async {
+                        apiClient.getTransactions(
+                            accountIds = effectiveAccountIds,
+                            dateFrom = transactionsDateFrom,
+                            dateTo = transactionsDateTo,
+                            status = transactionsStatusFilter,
+                            search = transactionsSearchQuery.takeIf { it.isNotBlank() },
+                            cursor = null,
+                        )
+                    }
+                    val upcomingRes = upcomingJob.await()
+                    val mainRes = mainJob.await()
+
+                    if (upcomingRes != null) {
+                        upcomingTransactions = upcomingRes.transactions
+                    }
+                    if (mainRes != null) {
+                        transactionsStream = mainRes.transactions
+                        transactionsNextCursor = mainRes.nextCursor
+                        transactionsTotalCount = mainRes.totalCount
+                    } else if (transactionsStream.isEmpty()) {
+                        // [ApiClient.getTransactions] folds transport and HTTP
+                        // failures into null. With no stale rows to keep there
+                        // is nothing to revalidate, so record the failure —
+                        // otherwise a failed load and an empty account both
+                        // render "No transactions found". A failed REFRESH
+                        // with rows present stays silent (stale-while-
+                        // revalidate, design D6).
+                        transactionsError = "Couldn't load transactions"
+                    }
+                } else {
+                    val nextCursor = transactionsNextCursor
+                    if (!nextCursor.isNullOrBlank()) {
+                        val mainRes = apiClient.getTransactions(
+                            accountIds = effectiveAccountIds,
+                            dateFrom = transactionsDateFrom,
+                            dateTo = transactionsDateTo,
+                            status = transactionsStatusFilter,
+                            search = transactionsSearchQuery.takeIf { it.isNotBlank() },
+                            cursor = nextCursor,
+                        )
+                        if (mainRes != null) {
+                            transactionsStream = transactionsStream + mainRes.transactions
+                            transactionsNextCursor = mainRes.nextCursor
+                            transactionsTotalCount = mainRes.totalCount
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                // Cancellation is not an error state: let the job die
+                // cancelled (the epoch-guarded finally below stays inert when
+                // a replacement owns the flags).
+                throw e
+            } catch (e: Exception) {
+                if (epoch == transactionsLoadEpoch) {
+                    transactionsError = e.message ?: "Failed to load transactions"
+                }
+            } finally {
+                if (epoch == transactionsLoadEpoch) {
+                    isTransactionsLoading = false
+                    isPagingTransactions = false
+                }
+            }
+        }
+    }
+
+    fun loadNextTransactionsPage() {
+        if (!isPagingTransactions && !isTransactionsLoading && transactionsNextCursor != null) {
+            loadTransactions(resetCursor = false)
+        }
+    }
+
+    /**
      * Client-side tab switch to the Settings surface
      * (bank-connection-management D2/D3, spec: app-navigation): a pure
      * state change — no page reload, no server round-trip, no back stack.
@@ -1076,6 +1429,7 @@ class AppViewModel(
             val data = apiClient.getAccounts()
             if (data != null) {
                 accountsData = data
+                pruneTransactionAccountSelection(data)
                 // One-shot missing-accounts signal (D14): stash it when this
                 // very response carries it — the next fetch reverts to null,
                 // so this is the only place it can be captured. The bank of
@@ -1156,9 +1510,10 @@ class AppViewModel(
      * offers retry + continue-anyway; continue routes to the dashboard in
      * its degraded (never_synced) presentation.
      */
-    fun startInitialImport() {
+    fun startInitialImport(retryParts: Set<String> = emptySet()) {
         importInProgress = true
         importFailed = false
+        importFailedParts = null
         // Flow-mode snapshot (task 11.1): the import step's zero-account
         // notice arms ONLY in onboarding mode. The mode flags are read ONCE
         // here — the poll below can outlive in-session flag changes, and in
@@ -1170,10 +1525,11 @@ class AppViewModel(
         // regardless; D11's no-gating rule).
         val importInOnboardingMode = !addModeActive && !reAuthActive
         viewModelScope.launch {
-            val result = apiClient.importBalances()
+            val result = apiClient.importBalances(retryParts)
             if (result == null || !result.started) {
                 // The trigger itself failed — offer retry / continue-anyway.
                 importFailed = true
+                importFailedParts = null
                 return@launch
             }
             // Observe completion via the in-flight flag (poll /api/accounts).
@@ -1186,6 +1542,7 @@ class AppViewModel(
                     continue // transient fetch failure — keep waiting
                 }
                 accountsData = data
+                pruneTransactionAccountSelection(data)
                 // The signal may arrive on ANY accounts fetch (D14) — the
                 // import-step poll is one of them. Stash it (the bank of the
                 // re-authorization rides with the stash, captured from
@@ -1213,6 +1570,35 @@ class AppViewModel(
                 if (!data.syncInProgress) {
                     importInProgress = false
                     importFailed = false
+                    importFailedParts = null
+                    // Partial-failure detection (spec: onboarding — wizard
+                    // import step): the poll carries the combined import's
+                    // per-part status; a failed part keeps the step in its
+                    // failure presentation with ONLY that part named for
+                    // retry. Null part status (pre-change server) keeps the
+                    // whole-run failure tolerance below — completion is
+                    // completion, and the dashboard's degraded state
+                    // presentation covers the data that never arrived.
+                    val initialImport = data.initialImport
+                    if (initialImport != null) {
+                        val failedParts = buildSet {
+                            if (initialImport.balance.status == "error" ||
+                                initialImport.balance.status == "rate_limited"
+                            ) {
+                                add("balance")
+                            }
+                            if (initialImport.transaction.status == "error" ||
+                                initialImport.transaction.status == "rate_limited"
+                            ) {
+                                add("transaction")
+                            }
+                        }
+                        if (failedParts.isNotEmpty()) {
+                            importFailed = true
+                            importFailedParts = failedParts
+                            return@launch
+                        }
+                    }
                     // Zero-account detection (D11, re-keyed on the
                     // one-shot first-connection signal — 13.1/F1): the
                     // genuine onboarding FIRST connection ONLY. The
@@ -1247,7 +1633,19 @@ class AppViewModel(
                     ) {
                         zeroAccountNoticeBank = data.banks.first()
                     }
-                    currentScreen = Screen.Dashboard
+                    // No completion navigation: the import step renders
+                    // CONFINED inside the dashboard's content zone (the
+                    // routing to Dashboard already happened at the flow's
+                    // trigger site — routeDashboard/continueToDashboard),
+                    // and the run is deliberately backgroundable (spec:
+                    // app-navigation's import-step requirement — "the user
+                    // may edit settings or connect another bank mid-import;
+                    // no auto-continue on tab-away"). A forced route here
+                    // would cancel whatever the user started meanwhile
+                    // (e.g. a fresh add-bank wizard), which is exactly the
+                    // bug this guard removes: the wizard is a full-page
+                    // overlay that must never be torn down by a background
+                    // import finishing.
                     return@launch
                 }
                 attempts++
@@ -1255,12 +1653,18 @@ class AppViewModel(
             // Bounded wait exhausted — treat as failure (retry offered).
             importInProgress = false
             importFailed = true
+            importFailedParts = null
         }
     }
 
-    /** Retry the wizard initial import after a failure. */
+    /**
+     * Retry the wizard initial import after a failure. The retry request
+     * names the failed part(s) when known (the server re-runs ONLY those);
+     * null/unknown (pre-change server, trigger failure) re-runs the full
+     * combined import.
+     */
     fun retryInitialImport() {
-        startInitialImport()
+        startInitialImport(importFailedParts ?: emptySet())
     }
 
     /**
@@ -1379,6 +1783,7 @@ class AppViewModel(
                 val data = apiClient.getAccounts()
                 if (data != null) {
                     accountsData = data
+                    pruneTransactionAccountSelection(data)
                     // The one-shot signal may arrive on ANY fetch (D14) —
                     // the bank of the re-authorization rides with the
                     // stash (captured from reAuthBank at stash time).
@@ -2291,6 +2696,15 @@ class AppViewModel(
         wizardOriginScreen = if (currentScreen == Screen.Loading) Screen.Dashboard else currentScreen
         currentScreen = Screen.Onboarding
         onboardingStep = OnboardingStep.AuthProgress
+        // Background catalog prefetch (D11, mirrors enrichResumeSelection):
+        // the AuthProgress sandbox-credentials machinery resolves the
+        // re-authorization bank through the loaded ASPSP catalog
+        // (reAuthBankAspsp / authProgressSandboxBank) — without this fetch
+        // the catalog is still in its cold-boot Loading state on a direct
+        // dashboard entry and neither the credentials panel nor the
+        // auto-open popup finds the bank. markBusy = false: a prefetch
+        // must not gate the action buttons (LocalActionBusy).
+        fetchAspsps(markBusy = false)
         // POST /api/auth with the pre-selected bank identity + psu_type —
         // the same call the selection-derived paths make, fed from the
         // re-auth state instead of a bank-list selection.

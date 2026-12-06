@@ -1,5 +1,6 @@
 package it.kapfer.bankteller.sync
 
+import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.*
 import io.ktor.server.plugins.origin
 import io.ktor.server.request.*
@@ -8,14 +9,20 @@ import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import it.kapfer.bankteller.database.Accounts
 import it.kapfer.bankteller.enablebanking.PsuHeaders
+import it.kapfer.bankteller.enablebanking.derivePsuIpAddress
 import it.kapfer.bankteller.server.MissingAccountSignalStore
 import it.kapfer.bankteller.server.MissingAccountSignalPayload
 import it.kapfer.bankteller.server.UserSession
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 /**
@@ -42,7 +49,7 @@ fun Route.syncRoutes(
 ) {
     post("/api/sync") {
         val psuHeaders = PsuHeaders(
-            ipAddress = PsuHeaders.sanitizeIpAddress(call.request.origin.remoteHost),
+            ipAddress = call.derivePsuIpAddress(),
             userAgent = call.request.headers["User-Agent"],
         )
         when (val result = engine.triggerUserRun(psuHeaders, "manual")) {
@@ -84,9 +91,23 @@ fun Route.syncRoutes(
 
     post("/api/onboarding/import-balances") {
         val psuHeaders = PsuHeaders(
-            ipAddress = PsuHeaders.sanitizeIpAddress(call.request.origin.remoteHost),
+            ipAddress = call.derivePsuIpAddress(),
             userAgent = call.request.headers["User-Agent"],
         )
+        // Optional request body for the retry path (spec: onboarding — wizard
+        // initial-import step): `{"retry_parts": ["balance"]}` (or
+        // "transaction", or both) names the failed part(s) the server must
+        // re-run. Absent/blank body = the full combined import. Unknown part
+        // names are a client contract violation → 400 rather than a silent
+        // full re-import.
+        val requestedParts = parseImportParts(runCatching { call.receiveText() }.getOrDefault(""))
+        if (requestedParts == null) {
+            call.respond(
+                HttpStatusCode.BadRequest,
+                buildJsonObject { put("error", "retry_parts must name balance and/or transaction") },
+            )
+            return@post
+        }
         // The initial import bypasses the manual cooldown (the user just
         // completed a bank connection — the import must run) but still arms
         // it. The run is SCOPED to the newest eb_sessions row —
@@ -97,14 +118,96 @@ fun Route.syncRoutes(
         // The run is engine-scoped: it completes server-side regardless of
         // client disconnects. The response returns immediately with the run's
         // status; the SPA observes completion via GET /api/accounts.
-        val result = engine.triggerInitialImport(psuHeaders)
+        val result = engine.triggerInitialImport(psuHeaders, requestedParts)
+        val newestSessionId = engine.database.ebSessionsQueries
+            .selectNewestSession()
+            .executeAsOneOrNull()
+            ?.id
         call.respond(
             buildJsonObject {
                 put("started", true)
                 put("coalesced", result.coalesced)
                 put("sync_in_progress", engine.isSyncInProgress())
+                // The combined import's two-part status (spec: onboarding — the
+                // response reports the balance import's and the transaction
+                // hoover's outcomes separately). Per kind, the latest
+                // initial-run outcome per account: a targeted retry updates
+                // only the retried part, so the other part keeps its earlier
+                // verdict. "pending" when a part has not produced an initial
+                // outcome yet.
+                put("balance", buildImportPartStatus(engine, newestSessionId, "balance"))
+                put("transaction", buildImportPartStatus(engine, newestSessionId, "transaction"))
             }
         )
+    }
+}
+
+/**
+ * Parses the optional import-retry body. Returns [ImportPart.ALL] when the body
+ * or its `retry_parts` field is absent/empty (a full combined import), or null
+ * when a named part is unknown (the caller answers 400).
+ *
+ * `internal` (not private) so the route's wire-parsing and status-aggregation
+ * helpers are unit-testable directly — the same test-exposure precedent as
+ * [buildAccountsResponse]; the routes themselves remain the only callers.
+ */
+internal fun parseImportParts(bodyText: String): Set<ImportPart>? {
+    if (bodyText.isBlank()) return ImportPart.ALL
+    val obj = runCatching { Json.parseToJsonElement(bodyText).jsonObject }.getOrNull()
+        ?: return ImportPart.ALL
+    val array = obj["retry_parts"] as? JsonArray ?: return ImportPart.ALL
+    val names = array.mapNotNull { element ->
+        (element as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    }
+    if (names.isEmpty()) return ImportPart.ALL
+    val parts = mutableSetOf<ImportPart>()
+    for (name in names) {
+        parts.add(ImportPart.fromWire(name) ?: return null)
+    }
+    return parts
+}
+
+/**
+ * One part (balance or transaction) of the combined initial import's status,
+ * derived from the newest session's latest `initial`-run outcome per account of
+ * that kind. Aggregate over the fetchable accounts: any `rate_limited` →
+ * `rate_limited`; else any failure → `error`; else `success`; no outcomes yet →
+ * `pending`. The first failure's bin/message rides along for presentation.
+ *
+ * `internal` (not private) for direct unit testing against a real engine +
+ * database — the same test-exposure precedent as [buildAccountsResponse].
+ */
+internal fun buildImportPartStatus(
+    engine: BalanceSyncEngine,
+    sessionRowId: Long?,
+    kind: String,
+): JsonObject {
+    if (sessionRowId == null) {
+        return buildJsonObject { put("status", "pending") }
+    }
+    val accountIds = engine.database.ebSessionsQueries
+        .selectAccountsBySessionIds(listOf(sessionRowId))
+        .executeAsList()
+        .filter { it.uid != null && it.in_consent == 1L }
+        .map { it.id }
+    val outcomes = if (accountIds.isEmpty()) {
+        emptyList()
+    } else {
+        engine.database.syncOutcomesQueries
+            .selectLatestInitialOutcomesByAccountIdsForKind(accountIds, kind)
+            .executeAsList()
+    }
+    return buildJsonObject {
+        when {
+            outcomes.isEmpty() -> put("status", "pending")
+            outcomes.any { it.status == "rate_limited" } -> put("status", "rate_limited")
+            outcomes.any { it.status != "success" } -> put("status", "error")
+            else -> put("status", "success")
+        }
+        outcomes.firstOrNull { it.status != "success" }?.let { failed ->
+            failed.error_bin?.let { put("error_bin", it) }
+            failed.error_message?.let { put("error_message", it) }
+        }
     }
 }
 
@@ -224,12 +327,16 @@ internal fun buildAccountsResponse(
             // every pre-existing account/bank field keeps its name and
             // semantics (design D3). The latest row is keyed by MAX(id) (runs
             // are serialized, so a later id is a later run); `.associateBy`
-            // gives each account exactly one row.
+            // gives each account exactly one row. Kind-filtered to the BALANCE
+            // outcome: once a run also writes its independent transaction
+            // outcome (higher id, inserted after the balance row), the
+            // unfiltered read would otherwise resolve to the transaction row
+            // and silently change what `sync_status` means (task 3.1).
             val latestOutcomes = if (accountIds.isEmpty()) {
                 emptyMap()
             } else {
                 database.syncOutcomesQueries
-                    .selectLatestOutcomesByAccountIds(accountIds)
+                    .selectLatestOutcomesByAccountIdsForKind(accountIds, "balance")
                     .executeAsList()
                     .associateBy { it.account_id }
             }
@@ -285,6 +392,26 @@ internal fun buildAccountsResponse(
     return buildJsonObject {
         put("banks", banks)
         put("sync_in_progress", engine.isSyncInProgress())
+        // Combined initial-import two-part status (spec: onboarding —
+        // wizard import step; additive): consumed by the import step's
+        // completion poll so it can present balance/transaction partial
+        // failure. SAME aggregation as the POST
+        // /api/onboarding/import-balances response — the newest session's
+        // latest `initial`-run outcome per kind — so the trigger response
+        // and the poll never disagree. Absent on servers predating the
+        // change → the SPA's pre-change tolerance (treats any import
+        // failure as whole-run).
+        val newestSessionId = database.ebSessionsQueries
+            .selectNewestSession()
+            .executeAsOneOrNull()
+            ?.id
+        put(
+            "initial_import",
+            buildJsonObject {
+                put("balance", buildImportPartStatus(engine, newestSessionId, "balance"))
+                put("transaction", buildImportPartStatus(engine, newestSessionId, "transaction"))
+            },
+        )
         if (missingAccounts != null) {
             put(
                 "missing_accounts",

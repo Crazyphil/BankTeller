@@ -88,6 +88,7 @@ import it.kapfer.bankteller.ui.components.semantics.screenHeading
 import it.kapfer.bankteller.ui.components.semantics.semanticIconAction
 import it.kapfer.bankteller.ui.components.appTabBarEntries
 import it.kapfer.bankteller.ui.components.dashboardTab
+import it.kapfer.bankteller.ui.components.transactionsTab
 import it.kapfer.bankteller.ui.components.settingsTab
 import it.kapfer.bankteller.ui.theme.Dimens
 import it.kapfer.bankteller.ui.theme.LocalBankTellerColors
@@ -289,8 +290,9 @@ fun SettingsScreen(viewModel: AppViewModel) {
                 // bottomBar for the toggle-trap rationale. Tapping the
                 // active Settings tab is a no-op.
                 onTabSelected = { tabId ->
-                    if (tabId == dashboardTab.id) {
-                        viewModel.openDashboardTab()
+                    when (tabId) {
+                        dashboardTab.id -> viewModel.openDashboardTab()
+                        transactionsTab.id -> viewModel.openTransactionsTab()
                     }
                 },
                 tabs = appTabBarEntries,
@@ -1412,10 +1414,11 @@ private fun RemoveConnectionDialog(viewModel: AppViewModel) {
  * Honest best-effort remove copy (D7), pure so the wording is
  * unit-testable: the connection closes and everything derived from it
  * disappears from BankTeller — never a promise that the bank side
- * closed the consent.
+ * closed the consent. Transactions are named alongside balances once
+ * the transaction-sync change makes removal delete them (task 2.4).
  */
 internal fun removeDialogBody(bankName: String): String =
-    "The connection to $bankName closes in BankTeller. Its accounts and stored balances are removed from the app."
+    "The connection to $bankName closes in BankTeller. Its accounts, stored balances, and transactions are removed from the app."
 
 // ===============================================================
 // Local-copy deletion confirmation (task 11.9 — one-click deletion
@@ -1439,13 +1442,13 @@ internal fun deleteLocalAccountDialogBody(name: String?, iban: String?): String 
     // confirm click, never discovered after.
     return when {
         trimmed.isNotEmpty() && maskedIban != null ->
-            "The account $trimmed ($maskedIban) and its stored balances are removed from BankTeller. This cannot be undone."
+            "The account $trimmed ($maskedIban), its stored balances, and its transaction history are removed from BankTeller. This cannot be undone."
         trimmed.isNotEmpty() ->
-            "The account $trimmed and its stored balances are removed from BankTeller. This cannot be undone."
+            "The account $trimmed, its stored balances, and its transaction history are removed from BankTeller. This cannot be undone."
         maskedIban != null ->
-            "The account $maskedIban and its stored balances are removed from BankTeller. This cannot be undone."
+            "The account $maskedIban, its stored balances, and its transaction history are removed from BankTeller. This cannot be undone."
         else ->
-            "This account and its stored balances are removed from BankTeller. This cannot be undone."
+            "This account, its stored balances, and its transaction history are removed from BankTeller. This cannot be undone."
     }
 }
 

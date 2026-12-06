@@ -1,0 +1,91 @@
+-- Migration 7 -> 8: transactions storage and per-account transaction sync
+-- state (transaction-sync; spec: database — transactions tables; design
+-- D3/D7).
+--
+-- One additive migration, no existing data touched:
+--   * `transactions` — NEW table holding every synced booked/pending entry
+--     (one table, status discriminator), with the account ownership edge
+--     (ON DELETE CASCADE) and the nullable first-recording run reference
+--     (ON DELETE SET NULL — the re-authorization merge deletes the previous
+--     session's sync_log rows while matched accounts keep their transactions,
+--     so the reference nulls out instead of cascading or failing). The table
+--     is born with the record-everything capture columns (design D9, task
+--     2.6) — amended in place per the amend-in-place ruling: the change is
+--     un-archived and pre-production, so no separate .sqm carries them and
+--     development databases at the intermediate, un-amended transactions
+--     schema are pre-release artifacts (recreate, do not migrate — the
+--     DatabaseFactory ladder classifies a database missing any capture
+--     column as a PRIOR version, so its re-run fails loudly on the
+--     already-applied ALTERs instead of silently missing the columns).
+--   * `sync_outcomes.kind` — 'balance' | 'transaction' fetch-kind
+--     discriminator. Pre-existing rows migrate as 'balance' through the column
+--     default; the established vocabulary (status/error_bin/error_code/
+--     error_message/fetched_at) is unchanged. The transaction outcome of an
+--     account-run is an independent row, never an overwrite of the balance
+--     outcome (the unique key is not needed: the read shape resolves latest by
+--     id and deliberately tolerates multiple rows per account-run — see
+--     SyncOutcomes.sq).
+--   * `accounts.transaction_watermark` — nullable booking-date TEXT cursor;
+--     NULL means the account's next transaction fetch uses the default
+--     lookback window.
+--
+-- Idempotent where possible: CREATE TABLE/INDEX IF NOT EXISTS make re-running
+-- the table-creation part safe on databases where the objects already exist
+-- (same rationale as 2.sqm/3.sqm — DatabaseFactory.init() may re-run
+-- migrations on user_version = 0 databases with partially present schemas).
+-- SQLite's ALTER TABLE ADD COLUMN has no IF NOT EXISTS; this migration only
+-- runs when user_version < Schema.version, and the DatabaseFactory inference
+-- ladder only classifies a database as being AT or AFTER this version when ALL
+-- the artifacts are present (transactions table WITH its record-everything
+-- capture columns, sync_outcomes.kind column, accounts.transaction_watermark column
+-- — see DatabaseFactory.kt) — so the ALTERs never re-run on an already-migrated database.
+--
+-- Two-source rule: keep the transactions DDL below identical to
+-- Transactions.sq (which feeds Schema.create() for fresh databases).
+
+CREATE TABLE IF NOT EXISTS transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    credit_debit_indicator TEXT NOT NULL,
+    entry_reference TEXT,
+    booking_date TEXT,
+    value_date TEXT,
+    transaction_date TEXT,
+    creditor_name TEXT,
+    debtor_name TEXT,
+    creditor_account_iban TEXT,
+    debtor_account_iban TEXT,
+    remittance_information TEXT,
+    balance_after_amount TEXT,
+    balance_after_currency TEXT,
+    bank_transaction_code TEXT,
+    -- Record-everything capture columns (design D9, task 2.6): amended into
+    -- this migration in place while the change is un-archived and the schema
+    -- pre-production (the established amend-in-place ruling), so the table is
+    -- BORN with them instead of gaining a later .sqm. Nullable and
+    -- storage-only: not part of the API row payload, not part of the content
+    -- hash. exchange_rate stays TEXT — the EB wire rate factor is a string
+    -- and no numeric consumer exists.
+    merchant_category_code TEXT,
+    reference_number TEXT,
+    reference_number_schema TEXT,
+    exchange_rate TEXT,
+    note TEXT,
+    creditor_other_identification TEXT,
+    creditor_other_scheme TEXT,
+    debtor_other_identification TEXT,
+    debtor_other_scheme TEXT,
+    sync_log_id INTEGER REFERENCES sync_log(id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS transactions_account_booking_idx ON transactions(account_id, booking_date);
+CREATE INDEX IF NOT EXISTS transactions_sync_log_idx ON transactions(sync_log_id);
+
+ALTER TABLE sync_outcomes ADD COLUMN kind TEXT NOT NULL DEFAULT 'balance';
+
+ALTER TABLE accounts ADD COLUMN transaction_watermark TEXT;

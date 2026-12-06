@@ -72,6 +72,7 @@ fun App() {
                     Screen.Login -> LoginScreen(viewModel)
                     Screen.Onboarding -> OnboardingScreen(viewModel)
                     Screen.Dashboard -> DashboardScreen(viewModel)
+                    Screen.Transactions -> TransactionsScreen(viewModel)
                     // Settings (bank-connection-management D2/D3): the second
                     // authenticated top-level surface — reachable only via the
                     // client-side tab bar (the resolver never routes here), and

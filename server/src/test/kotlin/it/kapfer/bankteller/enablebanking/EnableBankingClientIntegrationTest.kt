@@ -1,7 +1,14 @@
 package it.kapfer.bankteller.enablebanking
 
+import it.kapfer.bankteller.sync.TransactionSign
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -97,5 +104,82 @@ class EnableBankingClientIntegrationTest {
         } finally {
             client.close()
         }
+    }
+
+    /**
+     * Live cross-check of the design D8 sign/indicator pin against Enable
+     * Banking's published sample transaction data — the same connector output
+     * the sandbox surfaces.
+     *
+     * The pin: `transaction_amount.amount` is an unsigned magnitude and
+     * `credit_debit_indicator` carries the direction (`CRDT` → `+`,
+     * `DBIT` → `-`). Fetching real transaction pages through a session requires
+     * interactive bank SCA (POST /sessions needs the OAuth code from the bank
+     * redirect), so this cross-check runs against EB's published sample payloads
+     * instead of a live account page. It fails loudly if EB starts emitting
+     * signed amounts or if the mapper's derivation drifts from the sample data.
+     */
+    @Test
+    fun `transaction sign convention matches the pin in Enable Banking published sample data`() {
+        val response = java.net.http.HttpClient.newBuilder()
+            .connectTimeout(java.time.Duration.ofSeconds(15))
+            .build()
+            .send(
+                java.net.http.HttpRequest.newBuilder(java.net.URI.create(SAMPLE_DATA_URL)).GET().build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString(),
+            )
+        assertEquals(200, response.statusCode(), "Could not fetch $SAMPLE_DATA_URL (HTTP ${response.statusCode()})")
+
+        val json = Json { ignoreUnknownKeys = true }
+        val accounts = json.parseToJsonElement(response.body()).jsonObject["accounts"]!!.jsonArray
+        val transactions = accounts.flatMap { account ->
+            account.jsonObject["transactions"]?.jsonArray?.toList() ?: emptyList()
+        }
+        assertTrue(transactions.size > 100, "Sample data unexpectedly small: ${transactions.size} transactions")
+
+        val indicators = mutableSetOf<String>()
+        var signedAmountCount = 0
+        var mismatchCount = 0
+        transactions.forEach { element ->
+            val transaction = element.jsonObject
+            val amount = transaction["transaction_amount"]?.jsonObject?.get("amount")?.jsonPrimitive?.content
+            val indicator = transaction["credit_debit_indicator"]?.jsonPrimitive?.content
+            assertNotNull(amount, "Sample transaction without transaction_amount.amount")
+            assertNotNull(indicator, "Sample transaction without credit_debit_indicator")
+            indicators += indicator
+
+            if (amount.startsWith("-") || amount.startsWith("+")) signedAmountCount++
+
+            val reconciled = TransactionSign.reconcile(amount, indicator)
+            assertEquals(
+                if (indicator == TransactionSign.DEBIT) '-' else '+',
+                reconciled.sign,
+                "Display sign must follow the indicator for $amount/$indicator",
+            )
+            assertEquals(
+                if (indicator == TransactionSign.DEBIT) "-$amount" else "+$amount",
+                reconciled.displayAmount,
+                "Display amount must be indicator-signed for $amount/$indicator",
+            )
+            if (reconciled.mismatch) mismatchCount++
+        }
+
+        println("EB FINDING: sample transactions=${transactions.size} indicators=$indicators signedAmounts=$signedAmountCount mismatches=$mismatchCount")
+        assertEquals(setOf("CRDT", "DBIT"), indicators, "Both directions must be covered by the sample data")
+        assertEquals(
+            0,
+            signedAmountCount,
+            "The pinned EB convention changed: sample amounts are now signed. Revisit design D8 before updating the pin.",
+        )
+        assertEquals(
+            0,
+            mismatchCount,
+            "The pinned EB convention changed: an amount sign now contradicts the indicator. Revisit design D8.",
+        )
+    }
+
+    private companion object {
+        /** Enable Banking's published synthetic connector output (live URL). */
+        const val SAMPLE_DATA_URL = "https://enablebanking.com/sample-data/DK-Danske_Bank-synthetic-1.json"
     }
 }

@@ -367,7 +367,7 @@ class SettingsLayoutTest {
         // account label.
         val body = deleteLocalAccountDialogBody(null, null)
         assertEquals(
-            "This account and its stored balances are removed from BankTeller. This cannot be undone.",
+            "This account, its stored balances, and its transaction history are removed from BankTeller. This cannot be undone.",
             body,
         )
     }

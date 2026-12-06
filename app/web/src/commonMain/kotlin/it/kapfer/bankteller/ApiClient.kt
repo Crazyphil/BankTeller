@@ -50,25 +50,34 @@ open class ApiClient(
      */
     var onUnauthorized: (() -> Unit)? = onUnauthorized
 
-    private val client = createHttpClient()
-
-    init {
-        // Response observer: fires on every response. The pipeline's subject at
-        // the Transform phase is the response BODY container — the
-        // [io.ktor.client.HttpClientCall] hangs off the pipeline `context`
-        // (context.request / context.response). Two responsibilities:
-        //  1. the activity clock (D3) — every 2xx to an authenticated endpoint
-        //     refreshes the persisted timestamp (login/logout excluded);
-        //  2. the plain-401 backstop hook (D5).
-        // Status + path only — the body is NOT read here (the caller owns it).
-        client.responsePipeline.intercept(HttpResponsePipeline.Transform) {
-            val response = context.response
-            this@ApiClient.handleResponseForActivityClock(
-                path = context.request.url.encodedPath,
-                status = response.status.value,
-            )
-            if (response.status.value == 401) {
-                this@ApiClient.onUnauthorized?.invoke()
+    // Lazy on purpose: the JVM test actual's createHttpClient() throws
+    // (no Ktor engine on the test-only JVM target — production is
+    // wasmJs-only), and the hermetic parser tests construct an ApiClient
+    // WITHOUT ever issuing a request. Eager construction made every JVM
+    // parser test fail at setup; the lazy delegate defers the engine to
+    // the first actual call, so parsing-only usage stays engine-free.
+    private val client: HttpClient by lazy {
+        createHttpClient().also { c ->
+            // Response observer: fires on every response. The pipeline's
+            // subject at the Transform phase is the response BODY container —
+            // the [io.ktor.client.HttpClientCall] hangs off the pipeline
+            // `context` (context.request / context.response). Two
+            // responsibilities:
+            //  1. the activity clock (D3) — every 2xx to an authenticated
+            //     endpoint refreshes the persisted timestamp (login/logout
+            //     excluded);
+            //  2. the plain-401 backstop hook (D5).
+            // Status + path only — the body is NOT read here (the caller owns
+            // it).
+            c.responsePipeline.intercept(HttpResponsePipeline.Transform) {
+                val response = context.response
+                this@ApiClient.handleResponseForActivityClock(
+                    path = context.request.url.encodedPath,
+                    status = response.status.value,
+                )
+                if (response.status.value == 401) {
+                    this@ApiClient.onUnauthorized?.invoke()
+                }
             }
         }
     }
@@ -649,9 +658,21 @@ open class ApiClient(
      * sync_in_progress flag. Returns the trigger outcome, or null on
      * request failure.
      */
-    open suspend fun importBalances(): SyncTriggerResult? {
+    open suspend fun importBalances(retryParts: Set<String> = emptySet()): SyncTriggerResult? {
         return try {
-            val response = client.post("/api/onboarding/import-balances")
+            // Combined import part-scoping (spec: onboarding — wizard import
+            // step; transaction-sync 3.2): an empty set is the full combined
+            // import (no body — the pre-change contract); a non-empty set
+            // names the failed part(s) the server must re-run
+            // ({"retry_parts": ["balance"|"transaction", …]}).
+            val response = if (retryParts.isEmpty()) {
+                client.post("/api/onboarding/import-balances")
+            } else {
+                val parts = retryParts.joinToString(",") { "\"$it\"" }
+                client.post("/api/onboarding/import-balances") {
+                    setBody("{\"retry_parts\":[$parts]}")
+                }
+            }
             if (response.status.value == 200) {
                 val body = response.bodyAsText()
                 val started = extractJsonBool(body, "started") ?: false
@@ -728,6 +749,82 @@ open class ApiClient(
     }
 
     /**
+     * GET /api/transactions — windowed transactions stream or upcoming zone
+     * (spec: transaction-history, transaction-overview).
+     */
+    open suspend fun getTransactions(
+        accountIds: List<Long>? = null,
+        dateFrom: String? = null,
+        dateTo: String? = null,
+        status: String? = null,
+        search: String? = null,
+        cursor: String? = null,
+        zone: String? = null,
+    ): TransactionsResponse? {
+        return try {
+            val queryString = buildTransactionsQuery(
+                accountIds = accountIds,
+                dateFrom = dateFrom,
+                dateTo = dateTo,
+                status = status,
+                search = search,
+                cursor = cursor,
+                zone = zone,
+            )
+
+            val response = client.get("/api/transactions$queryString")
+            if (response.status.value == 200) {
+                parseTransactionsResponse(response.bodyAsText())
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Builds the /api/transactions query string. The account filter's wire
+     * contract (task 9.13, user ruling): `null` omits the parameter (the
+     * all-accounts request), an EXPLICIT EMPTY list emits `account_id=` —
+     * present but empty, a valid filter matching no rows that the server
+     * must never reinterpret as "all" (a "0 accounts" pill over an
+     * unfiltered list is a contradiction). Internal for the JVM tests
+     * (the parse-test exposure precedent).
+     */
+    internal fun buildTransactionsQuery(
+        accountIds: List<Long>?,
+        dateFrom: String?,
+        dateTo: String?,
+        status: String?,
+        search: String?,
+        cursor: String?,
+        zone: String?,
+    ): String {
+        val params = mutableListOf<Pair<String, String>>()
+        if (accountIds != null) {
+            if (accountIds.isEmpty()) {
+                params.add("account_id" to "")
+            } else {
+                accountIds.forEach { params.add("account_id" to it.toString()) }
+            }
+        }
+        if (!dateFrom.isNullOrBlank()) params.add("date_from" to dateFrom)
+        if (!dateTo.isNullOrBlank()) params.add("date_to" to dateTo)
+        if (!status.isNullOrBlank() && status != "all") params.add("status" to status)
+        if (!search.isNullOrBlank()) params.add("search" to search)
+        if (!cursor.isNullOrBlank()) params.add("cursor" to cursor)
+        if (!zone.isNullOrBlank()) params.add("zone" to zone)
+        return if (params.isEmpty()) {
+            ""
+        } else {
+            "?" + params.joinToString("&") { (k, v) ->
+                "${k.encodeURLParameter()}=${v.encodeURLParameter()}"
+            }
+        }
+    }
+
+    /**
      * Parses the /api/accounts payload. Hand-rolled JSON extraction like the
      * rest of this client (no kotlinx-serialization on the SPA side).
      *
@@ -800,6 +897,33 @@ open class ApiClient(
             syncInProgress = syncInProgress,
             missingAccounts = parseMissingAccounts(json),
             missingAccountsBankName = parseMissingAccountsBankName(json),
+            initialImport = parseInitialImportStatus(json),
+        )
+    }
+
+    /**
+     * Parses the top-level `initial_import` object (spec: onboarding —
+     * wizard import step; transaction-sync): the combined import's two-part
+     * status, carried on GET /api/accounts so the import step's completion
+     * poll can present balance/transaction partial failure. Each part's
+     * `status` is `pending` | `success` | `error` | `rate_limited`, with
+     * optional `error_bin`/`error_message` riding a failure. Absent on
+     * servers predating the change → null (the pre-change whole-run
+     * failure tolerance).
+     */
+    internal fun parseInitialImportStatus(json: String): InitialImportStatus? {
+        val initialImport = extractJsonObject(json, "initial_import") ?: return null
+        fun part(kind: String): InitialImportPart {
+            val partJson = extractJsonObject(initialImport, kind)
+            return InitialImportPart(
+                status = partJson?.let { extractJsonString(it, "status") } ?: "pending",
+                errorBin = partJson?.let { extractJsonStringOrNull(it, "error_bin") },
+                errorMessage = partJson?.let { extractJsonStringOrNull(it, "error_message") },
+            )
+        }
+        return InitialImportStatus(
+            balance = part("balance"),
+            transaction = part("transaction"),
         )
     }
 
@@ -848,6 +972,104 @@ open class ApiClient(
     }
 
     /**
+     * Parses the /api/transactions payload.
+     */
+    internal fun parseTransactionsResponse(json: String): TransactionsResponse? {
+        val totalCount = extractJsonLong(json, "total_count") ?: 0L
+        val nextCursor = extractJsonStringOrNull(json, "next_cursor")
+        val txsJson = extractJsonArray(json, "transactions") ?: emptyList()
+        val transactions = mutableListOf<TransactionItem>()
+        for (tx in txsJson) {
+            transactions.add(
+                TransactionItem(
+                    id = extractJsonLong(tx, "id") ?: 0L,
+                    accountId = extractJsonLong(tx, "account_id") ?: 0L,
+                    accountName = extractJsonString(tx, "account_name"),
+                    bankName = extractJsonString(tx, "bank_name"),
+                    bankCountry = extractJsonString(tx, "bank_country"),
+                    status = extractJsonString(tx, "status"),
+                    amount = extractJsonString(tx, "amount"),
+                    currency = extractJsonString(tx, "currency"),
+                    creditDebitIndicator = extractJsonStringOrNull(tx, "credit_debit_indicator"),
+                    counterpartyName = extractJsonStringOrNull(tx, "counterparty_name"),
+                    counterpartyIban = extractJsonStringOrNull(tx, "counterparty_iban"),
+                    remittanceInformation = extractJsonStringList(tx, "remittance_information"),
+                    bookingDate = extractJsonStringOrNull(tx, "booking_date"),
+                    valueDate = extractJsonStringOrNull(tx, "value_date"),
+                    transactionDate = extractJsonStringOrNull(tx, "transaction_date"),
+                    entryReference = extractJsonStringOrNull(tx, "entry_reference"),
+                    balanceAfterTransaction = extractJsonStringOrNull(tx, "balance_after_transaction"),
+                    isLocalCopy = extractJsonBool(tx, "is_local_copy") ?: false,
+                    // Task 4.3 (review B1): the server ships the promotion
+                    // DETAIL OBJECT, not a boolean — a boolean reader returns
+                    // null against the object form, so the marker never
+                    // reached the UI. Parse the object (extractJsonObject is
+                    // depth/brace-aware); absent on never-promoted rows.
+                    promotion = extractJsonObject(tx, "promoted")?.let { promoJson ->
+                        TransactionPromotion(
+                            fromStatus = extractJsonStringOrNull(promoJson, "from_status"),
+                            previousAmount = extractJsonStringOrNull(promoJson, "previous_amount"),
+                        )
+                    },
+                )
+            )
+        }
+        return TransactionsResponse(
+            transactions = transactions,
+            nextCursor = nextCursor,
+            totalCount = totalCount,
+        )
+    }
+
+    /**
+     * Extracts an array of strings from a JSON string field.
+     */
+    internal fun extractJsonStringList(json: String, field: String): List<String> {
+        val key = "\"$field\":"
+        val start = json.indexOf(key)
+        if (start < 0) return emptyList()
+        val remainder = json.substring(start + key.length).trimStart()
+        if (!remainder.startsWith("[")) {
+            if (remainder.startsWith("\"")) {
+                val close = remainder.indexOf('"', 1)
+                if (close > 1) {
+                    return listOf(remainder.substring(1, close))
+                }
+            }
+            return emptyList()
+        }
+        val end = remainder.indexOf(']')
+        if (end < 0) return emptyList()
+        val content = remainder.substring(1, end)
+        val result = mutableListOf<String>()
+        var inString = false
+        var isEscaped = false
+        val sb = StringBuilder()
+        for (i in content.indices) {
+            val c = content[i]
+            if (isEscaped) {
+                sb.append(c)
+                isEscaped = false
+                continue
+            }
+            when (c) {
+                '\\' -> if (inString) isEscaped = true else sb.append(c)
+                '"' -> {
+                    if (inString) {
+                        result.add(sb.toString())
+                        sb.clear()
+                        inString = false
+                    } else {
+                        inString = true
+                    }
+                }
+                else -> if (inString) sb.append(c)
+            }
+        }
+        return result
+    }
+
+    /**
      * Extracts a top-level (or nested, first-occurrence) JSON array field as
      * a list of raw object strings. Returns null when the field is absent or
      * not an array.
@@ -859,13 +1081,55 @@ open class ApiClient(
         val remainder = json.substring(start + key.length).trimStart()
         if (!remainder.startsWith("[")) return null
 
+        // Bound the scan at the array's own MATCHING close bracket — the
+        // document continues past it, and an unbounded object scan collects
+        // whatever object-shaped field comes NEXT in the document (a bank
+        // object fabricated from `initial_import` when `banks` is empty —
+        // the ghost-card defect). Arrays DO nest here (each banks element
+        // carries its own accounts array), so the bound is the bracket
+        // DEPTH-zero `]`, string-aware — never the first `]` (that cuts
+        // the scan inside the first bank's nested accounts array) and
+        // never the document end.
+        var arrayEnd = -1
+        run {
+            var inString = false
+            var isEscaped = false
+            // The remainder INCLUDES the array's own opening `[` — depth
+            // starts at 0 so that bracket opens (→1) and the matching close
+            // returns to 0; a head start of 1 would double-count the
+            // opening bracket and the scan would never terminate.
+            var bracketDepth = 0
+            for (i in remainder.indices) {
+                val c = remainder[i]
+                if (isEscaped) {
+                    isEscaped = false
+                    continue
+                }
+                when {
+                    inString && c == '\\' -> isEscaped = true
+                    inString && c == '"' -> inString = false
+                    !inString && c == '"' -> inString = true
+                    !inString && c == '[' -> bracketDepth++
+                    !inString && c == ']' -> {
+                        bracketDepth--
+                        if (bracketDepth == 0) {
+                            arrayEnd = i
+                            return@run
+                        }
+                    }
+                }
+            }
+        }
+        if (arrayEnd < 0) return null
+        val arrayContent = remainder.substring(0, arrayEnd)
+
         val result = mutableListOf<String>()
         var depth = 0
         var inString = false
         var isEscaped = false
         var objectStart = -1
-        for (i in remainder.indices) {
-            val c = remainder[i]
+        for (i in arrayContent.indices) {
+            val c = arrayContent[i]
             if (isEscaped) {
                 isEscaped = false
                 continue
@@ -1453,6 +1717,27 @@ data class AccountsData(
      * null-fallback).
      */
     val missingAccountsBankName: String? = null,
+    /**
+     * Combined initial-import two-part status (spec: onboarding — wizard
+     * import step; transaction-sync): carried on GET /api/accounts for the
+     * import step's completion poll — per-part balance/transaction status
+     * so the step can present partial failure and scope its retry. Null on
+     * servers predating the change (the whole-run failure tolerance).
+     */
+    val initialImport: InitialImportStatus? = null,
+)
+
+/** One part (`balance` or `transaction`) of the combined import's status. */
+data class InitialImportPart(
+    val status: String,
+    val errorBin: String? = null,
+    val errorMessage: String? = null,
+)
+
+/** The combined initial import's two-part status (wizard import step). */
+data class InitialImportStatus(
+    val balance: InitialImportPart,
+    val transaction: InitialImportPart,
 )
 
 /** A missing-accounts entry from the one-shot signal (D14). */

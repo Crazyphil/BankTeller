@@ -1,0 +1,547 @@
+-- Transactions storage (transaction-sync; spec: database — transactions
+-- tables; design D3/D4/D7).
+--
+-- Two-source rule: keep the table DDL below identical to the transactions
+-- CREATE TABLE + ALTER appends in 7.sqm/8.sqm (fresh databases get the
+-- table via Schema.create(); existing ones via the migrations).
+
+CREATE TABLE IF NOT EXISTS transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    credit_debit_indicator TEXT NOT NULL,
+    entry_reference TEXT,
+    booking_date TEXT,
+    value_date TEXT,
+    transaction_date TEXT,
+    creditor_name TEXT,
+    debtor_name TEXT,
+    creditor_account_iban TEXT,
+    debtor_account_iban TEXT,
+    remittance_information TEXT,
+    balance_after_amount TEXT,
+    balance_after_currency TEXT,
+    bank_transaction_code TEXT,
+    -- Record-everything capture columns (design D9, task 2.6): persisted for
+    -- the future automation engine, storage-only. NOT part of the API row
+    -- payload and NOT part of the content hash — the hash composition is
+    -- frozen (a capture field folded into it would re-key every
+    -- NULL-reference row and duplicate hoovered history on re-fetch).
+    merchant_category_code TEXT,
+    reference_number TEXT,
+    reference_number_schema TEXT,
+    -- TEXT on purpose: the EB wire rate factor is a STRING and no numeric
+    -- consumer exists (money math never touches it); REAL would bake in a
+    -- precision/unit decision the capture policy defers.
+    exchange_rate TEXT,
+    note TEXT,
+    creditor_other_identification TEXT,
+    creditor_other_scheme TEXT,
+    debtor_other_identification TEXT,
+    debtor_other_scheme TEXT,
+    content_hash TEXT,
+    pending_absence_streak INTEGER NOT NULL DEFAULT 0,
+    promoted_from_status TEXT,
+    promoted_previous_amount TEXT,
+    sync_log_id INTEGER REFERENCES sync_log(id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS transactions_account_booking_idx
+    ON transactions(account_id, booking_date);
+
+CREATE INDEX IF NOT EXISTS transactions_content_hash_idx
+    ON transactions(account_id, content_hash);
+
+-- ------------------------------------------------------------------
+-- Task 2.1 basics: insert + per-account reads (migration tests use these
+-- to prove the table writable with the full column set).
+-- ------------------------------------------------------------------
+
+insertTransaction:
+INSERT INTO transactions(
+    account_id, status, amount, currency, credit_debit_indicator,
+    entry_reference, booking_date, value_date, transaction_date,
+    creditor_name, debtor_name, creditor_account_iban, debtor_account_iban,
+    remittance_information, balance_after_amount, balance_after_currency,
+    bank_transaction_code, sync_log_id, created_at, updated_at
+) VALUES (
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?,
+    ?, ?, ?, ?,
+    ?, ?, ?, ?,
+    ?, ?, ?
+);
+
+selectTransactionsByAccountId:
+SELECT * FROM transactions WHERE account_id = ? ORDER BY id;
+
+countTransactionsByAccountId:
+SELECT COUNT(*) FROM transactions WHERE account_id = ?;
+
+selectTransactionById:
+SELECT * FROM transactions WHERE id = ?;
+
+-- ------------------------------------------------------------------
+-- Task 2.2/2.3: identity + pending-overlay reconcile (TransactionStore)
+-- ------------------------------------------------------------------
+
+insertTransactionWithIdentity:
+INSERT INTO transactions(
+    account_id, status, amount, currency, credit_debit_indicator,
+    entry_reference, booking_date, value_date, transaction_date,
+    creditor_name, debtor_name, creditor_account_iban, debtor_account_iban,
+    remittance_information, balance_after_amount, balance_after_currency,
+    bank_transaction_code,
+    merchant_category_code, reference_number, reference_number_schema,
+    exchange_rate, note,
+    creditor_other_identification, creditor_other_scheme,
+    debtor_other_identification, debtor_other_scheme,
+    content_hash, pending_absence_streak,
+    sync_log_id, created_at, updated_at
+) VALUES (
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?,
+    ?, ?, ?, ?,
+    ?, ?, ?, ?,
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?,
+    ?, ?,
+    ?, ?, ?
+);
+
+selectKeyedByEntryReference:
+SELECT * FROM transactions
+WHERE account_id = ? AND entry_reference = ? AND status != 'PDNG'
+ORDER BY id;
+
+selectKeyedByContentHash:
+SELECT * FROM transactions
+WHERE account_id = ? AND content_hash = ? AND status != 'PDNG'
+ORDER BY id;
+
+selectKeyedByContentHashInWindow:
+SELECT * FROM transactions
+WHERE account_id = ? AND content_hash = ? AND status != 'PDNG'
+  AND booking_date >= ? AND booking_date <= ?
+ORDER BY id;
+
+selectPendingByAccountId:
+SELECT * FROM transactions
+WHERE account_id = ? AND status = 'PDNG'
+ORDER BY id;
+
+updateTransactionFields:
+UPDATE transactions SET
+    status = ?,
+    amount = ?,
+    currency = ?,
+    credit_debit_indicator = ?,
+    entry_reference = ?,
+    booking_date = ?,
+    value_date = ?,
+    transaction_date = ?,
+    creditor_name = ?,
+    debtor_name = ?,
+    creditor_account_iban = ?,
+    debtor_account_iban = ?,
+    remittance_information = ?,
+    balance_after_amount = ?,
+    balance_after_currency = ?,
+    bank_transaction_code = ?,
+    merchant_category_code = ?,
+    reference_number = ?,
+    reference_number_schema = ?,
+    exchange_rate = ?,
+    note = ?,
+    creditor_other_identification = ?,
+    creditor_other_scheme = ?,
+    debtor_other_identification = ?,
+    debtor_other_scheme = ?,
+    content_hash = ?,
+    pending_absence_streak = ?,
+    updated_at = ?
+WHERE id = ?;
+
+setTransactionPromotion:
+UPDATE transactions SET
+    status = 'BOOK',
+    promoted_from_status = ?,
+    promoted_previous_amount = ?,
+    updated_at = ?
+WHERE id = ?;
+
+incrementPendingAbsence:
+UPDATE transactions SET
+    pending_absence_streak = pending_absence_streak + 1,
+    updated_at = ?
+WHERE id = ?;
+
+deleteTransactionById:
+DELETE FROM transactions WHERE id = ?;
+
+-- ------------------------------------------------------------------
+-- Task 2.4: cleanup (EbSessionStore — connection removal, local-copy
+-- deletion, re-auth merge)
+-- ------------------------------------------------------------------
+
+deleteTransactionsByAccountIds:
+DELETE FROM transactions WHERE account_id IN ?;
+
+deleteTransactionsBySessionId:
+DELETE FROM transactions WHERE account_id IN (
+    SELECT id FROM accounts WHERE session_id = ?
+);
+
+-- ------------------------------------------------------------------
+-- Task 4.1: GET /api/transactions — keyset paging, filters, serving rule
+-- (BOOK/PDNG stream, SCHD future zone; CNCL/HOLD/RJCT/OTHR never served)
+-- ------------------------------------------------------------------
+
+selectPrimaryFirstPage:
+SELECT
+    t.id,
+    t.account_id,
+    a.name AS account_name,
+    s.aspsp_name AS bank_name,
+    t.status,
+    t.amount,
+    t.currency,
+    t.credit_debit_indicator,
+    t.booking_date,
+    t.value_date,
+    t.transaction_date,
+    t.creditor_name,
+    t.debtor_name,
+    t.creditor_account_iban,
+    t.debtor_account_iban,
+    t.remittance_information,
+    t.balance_after_amount,
+    t.balance_after_currency,
+    t.bank_transaction_code,
+    t.promoted_from_status,
+    t.promoted_previous_amount,
+    a.in_consent,
+    a.iban
+FROM transactions t
+JOIN accounts a ON a.id = t.account_id
+JOIN eb_sessions s ON s.id = a.session_id
+WHERE t.status IN ('BOOK', 'PDNG')
+  AND t.account_id IN :accountIds
+  -- Serving rule (transaction-history spec): future-dated and undated
+  -- pending rows are the future zone's payload, NEVER the windowed stream;
+  -- undated rows of any class cannot key into the booking_date cursor.
+  AND t.booking_date IS NOT NULL
+  AND (t.status != 'PDNG' OR t.booking_date <= :today)
+  AND (:fromDate IS NULL OR t.booking_date >= :fromDate)
+  AND (:toDate IS NULL OR t.booking_date <= :toDate)
+  AND (:status IS NULL OR t.status = :status)
+  AND (
+      :search IS NULL
+      OR instr(lower(coalesce(t.creditor_name, '') || ' ' || coalesce(t.debtor_name, '')), lower(:search)) > 0
+      OR instr(lower(t.remittance_information), lower(:search)) > 0
+      OR instr(lower(coalesce(t.creditor_account_iban, '') || ' ' || coalesce(t.debtor_account_iban, '')), lower(:search)) > 0
+      -- bank_transaction_code: an INVISIBLE additive extra (the visible-text
+      -- rule's "extras never a substitute" clause) — kept for support lookups.
+      OR instr(lower(coalesce(t.bank_transaction_code, '')), lower(:search)) > 0
+      -- The account name renders in the row's subline — visible, findable.
+      OR instr(lower(coalesce(a.name, '')), lower(:search)) > 0
+      -- The synthetic headline (review-pass ruling e): a row whose whole
+      -- fallback chain is absent DISPLAYS the literal "Transaction"; the
+      -- search matches that headline (the term is a substring of it).
+      -- Canonical empty remittance encodings only ("[]", blank) — the store
+      -- serializes the array, never hand-writes it.
+      OR (
+          instr('transaction', lower(:search)) > 0
+          AND trim(coalesce(t.creditor_name, '')) = ''
+          AND trim(coalesce(t.debtor_name, '')) = ''
+          AND trim(coalesce(t.creditor_account_iban, '')) = ''
+          AND trim(coalesce(t.debtor_account_iban, '')) = ''
+          AND (t.remittance_information IS NULL OR trim(t.remittance_information) IN ('', '[]'))
+      )
+      -- Amount compare also accepts a comma-decimal token ("12,50" -> 12.50):
+      -- the TEXT clauses above still match the literal search unchanged.
+      OR (
+          :search GLOB '*[0-9]*'
+          AND (
+              ABS(CAST(t.amount AS REAL)) = ABS(CAST(:search AS REAL))
+              OR ABS(CAST(t.amount AS REAL)) = ABS(CAST(replace(:search, ',', '.') AS REAL))
+          )
+      )
+  )
+ORDER BY t.booking_date DESC, t.id DESC
+LIMIT :limit;
+
+selectPrimaryPage:
+SELECT
+    t.id,
+    t.account_id,
+    a.name AS account_name,
+    s.aspsp_name AS bank_name,
+    t.status,
+    t.amount,
+    t.currency,
+    t.credit_debit_indicator,
+    t.booking_date,
+    t.value_date,
+    t.transaction_date,
+    t.creditor_name,
+    t.debtor_name,
+    t.creditor_account_iban,
+    t.debtor_account_iban,
+    t.remittance_information,
+    t.balance_after_amount,
+    t.balance_after_currency,
+    t.bank_transaction_code,
+    t.promoted_from_status,
+    t.promoted_previous_amount,
+    a.in_consent,
+    a.iban
+FROM transactions t
+JOIN accounts a ON a.id = t.account_id
+JOIN eb_sessions s ON s.id = a.session_id
+WHERE t.status IN ('BOOK', 'PDNG')
+  AND t.account_id IN :accountIds
+  -- Serving rule (transaction-history spec): future-dated and undated
+  -- pending rows are the future zone's payload, NEVER the windowed stream;
+  -- undated rows of any class cannot key into the booking_date cursor.
+  AND t.booking_date IS NOT NULL
+  AND (t.status != 'PDNG' OR t.booking_date <= :today)
+  AND (t.booking_date < :cursorDate OR (t.booking_date = :cursorDate AND t.id < :cursorId))
+  AND (:fromDate IS NULL OR t.booking_date >= :fromDate)
+  AND (:toDate IS NULL OR t.booking_date <= :toDate)
+  AND (:status IS NULL OR t.status = :status)
+  AND (
+      :search IS NULL
+      OR instr(lower(coalesce(t.creditor_name, '') || ' ' || coalesce(t.debtor_name, '')), lower(:search)) > 0
+      OR instr(lower(t.remittance_information), lower(:search)) > 0
+      OR instr(lower(coalesce(t.creditor_account_iban, '') || ' ' || coalesce(t.debtor_account_iban, '')), lower(:search)) > 0
+      -- bank_transaction_code: an INVISIBLE additive extra (the visible-text
+      -- rule's "extras never a substitute" clause) — kept for support lookups.
+      OR instr(lower(coalesce(t.bank_transaction_code, '')), lower(:search)) > 0
+      -- The account name renders in the row's subline — visible, findable.
+      OR instr(lower(coalesce(a.name, '')), lower(:search)) > 0
+      -- The synthetic headline (review-pass ruling e): a row whose whole
+      -- fallback chain is absent DISPLAYS the literal "Transaction"; the
+      -- search matches that headline (the term is a substring of it).
+      -- Canonical empty remittance encodings only ("[]", blank) — the store
+      -- serializes the array, never hand-writes it.
+      OR (
+          instr('transaction', lower(:search)) > 0
+          AND trim(coalesce(t.creditor_name, '')) = ''
+          AND trim(coalesce(t.debtor_name, '')) = ''
+          AND trim(coalesce(t.creditor_account_iban, '')) = ''
+          AND trim(coalesce(t.debtor_account_iban, '')) = ''
+          AND (t.remittance_information IS NULL OR trim(t.remittance_information) IN ('', '[]'))
+      )
+      -- Amount compare also accepts a comma-decimal token ("12,50" -> 12.50):
+      -- the TEXT clauses above still match the literal search unchanged.
+      OR (
+          :search GLOB '*[0-9]*'
+          AND (
+              ABS(CAST(t.amount AS REAL)) = ABS(CAST(:search AS REAL))
+              OR ABS(CAST(t.amount AS REAL)) = ABS(CAST(replace(:search, ',', '.') AS REAL))
+          )
+      )
+  )
+ORDER BY t.booking_date DESC, t.id DESC
+LIMIT :limit;
+
+countPrimary:
+SELECT COUNT(*) FROM transactions t
+JOIN accounts a ON a.id = t.account_id
+JOIN eb_sessions s ON s.id = a.session_id
+WHERE t.status IN ('BOOK', 'PDNG')
+  AND t.account_id IN :accountIds
+  -- Serving rule (transaction-history spec): future-dated and undated
+  -- pending rows are the future zone's payload, NEVER the windowed stream;
+  -- undated rows of any class cannot key into the booking_date cursor.
+  AND t.booking_date IS NOT NULL
+  AND (t.status != 'PDNG' OR t.booking_date <= :today)
+  AND (:fromDate IS NULL OR t.booking_date >= :fromDate)
+  AND (:toDate IS NULL OR t.booking_date <= :toDate)
+  AND (:status IS NULL OR t.status = :status)
+  AND (
+      :search IS NULL
+      OR instr(lower(coalesce(t.creditor_name, '') || ' ' || coalesce(t.debtor_name, '')), lower(:search)) > 0
+      OR instr(lower(t.remittance_information), lower(:search)) > 0
+      OR instr(lower(coalesce(t.creditor_account_iban, '') || ' ' || coalesce(t.debtor_account_iban, '')), lower(:search)) > 0
+      -- bank_transaction_code: an INVISIBLE additive extra (the visible-text
+      -- rule's "extras never a substitute" clause) — kept for support lookups.
+      OR instr(lower(coalesce(t.bank_transaction_code, '')), lower(:search)) > 0
+      -- The account name renders in the row's subline — visible, findable.
+      OR instr(lower(coalesce(a.name, '')), lower(:search)) > 0
+      -- The synthetic headline (review-pass ruling e): a row whose whole
+      -- fallback chain is absent DISPLAYS the literal "Transaction"; the
+      -- search matches that headline (the term is a substring of it).
+      -- Canonical empty remittance encodings only ("[]", blank) — the store
+      -- serializes the array, never hand-writes it.
+      OR (
+          instr('transaction', lower(:search)) > 0
+          AND trim(coalesce(t.creditor_name, '')) = ''
+          AND trim(coalesce(t.debtor_name, '')) = ''
+          AND trim(coalesce(t.creditor_account_iban, '')) = ''
+          AND trim(coalesce(t.debtor_account_iban, '')) = ''
+          AND (t.remittance_information IS NULL OR trim(t.remittance_information) IN ('', '[]'))
+      )
+      -- Amount compare also accepts a comma-decimal token ("12,50" -> 12.50):
+      -- the TEXT clauses above still match the literal search unchanged.
+      OR (
+          :search GLOB '*[0-9]*'
+          AND (
+              ABS(CAST(t.amount AS REAL)) = ABS(CAST(:search AS REAL))
+              OR ABS(CAST(t.amount AS REAL)) = ABS(CAST(replace(:search, ',', '.') AS REAL))
+          )
+      )
+  );
+
+-- The future zone (spec: transaction-history — future-zone payload): ALL
+-- future-dated pending and scheduled rows in dated order, plus the complete
+-- undated pending/scheduled set (never windowed — the zone is small by
+-- nature). Same filters as the primary stream (accounts, date range, status,
+-- search); a status=booked filter empties the zone by definition (its rows
+-- are PDNG/SCHD only).
+selectFutureZoneDated:
+SELECT
+    t.id,
+    t.account_id,
+    a.name AS account_name,
+    s.aspsp_name AS bank_name,
+    t.status,
+    t.amount,
+    t.currency,
+    t.credit_debit_indicator,
+    t.booking_date,
+    t.value_date,
+    t.transaction_date,
+    t.creditor_name,
+    t.debtor_name,
+    t.creditor_account_iban,
+    t.debtor_account_iban,
+    t.remittance_information,
+    t.balance_after_amount,
+    t.balance_after_currency,
+    t.bank_transaction_code,
+    t.promoted_from_status,
+    t.promoted_previous_amount,
+    a.in_consent,
+    a.iban
+FROM transactions t
+JOIN accounts a ON a.id = t.account_id
+JOIN eb_sessions s ON s.id = a.session_id
+WHERE t.status IN ('SCHD', 'PDNG')
+  AND t.booking_date > :afterDate
+  AND t.account_id IN :accountIds
+  AND (:fromDate IS NULL OR t.booking_date >= :fromDate)
+  AND (:toDate IS NULL OR t.booking_date <= :toDate)
+  AND (:status IS NULL OR t.status = :status)
+  AND (
+      :search IS NULL
+      OR instr(lower(coalesce(t.creditor_name, '') || ' ' || coalesce(t.debtor_name, '')), lower(:search)) > 0
+      OR instr(lower(t.remittance_information), lower(:search)) > 0
+      OR instr(lower(coalesce(t.creditor_account_iban, '') || ' ' || coalesce(t.debtor_account_iban, '')), lower(:search)) > 0
+      -- bank_transaction_code: an INVISIBLE additive extra (the visible-text
+      -- rule's "extras never a substitute" clause) — kept for support lookups.
+      OR instr(lower(coalesce(t.bank_transaction_code, '')), lower(:search)) > 0
+      -- The account name renders in the row's subline — visible, findable.
+      OR instr(lower(coalesce(a.name, '')), lower(:search)) > 0
+      -- The synthetic headline (review-pass ruling e): a row whose whole
+      -- fallback chain is absent DISPLAYS the literal "Transaction"; the
+      -- search matches that headline (the term is a substring of it).
+      -- Canonical empty remittance encodings only ("[]", blank) — the store
+      -- serializes the array, never hand-writes it.
+      OR (
+          instr('transaction', lower(:search)) > 0
+          AND trim(coalesce(t.creditor_name, '')) = ''
+          AND trim(coalesce(t.debtor_name, '')) = ''
+          AND trim(coalesce(t.creditor_account_iban, '')) = ''
+          AND trim(coalesce(t.debtor_account_iban, '')) = ''
+          AND (t.remittance_information IS NULL OR trim(t.remittance_information) IN ('', '[]'))
+      )
+      -- Amount compare also accepts a comma-decimal token ("12,50" -> 12.50):
+      -- the TEXT clauses above still match the literal search unchanged.
+      OR (
+          :search GLOB '*[0-9]*'
+          AND (
+              ABS(CAST(t.amount AS REAL)) = ABS(CAST(:search AS REAL))
+              OR ABS(CAST(t.amount AS REAL)) = ABS(CAST(replace(:search, ',', '.') AS REAL))
+          )
+      )
+  )
+ORDER BY t.booking_date ASC, t.id ASC;
+
+selectFutureZoneUndated:
+SELECT
+    t.id,
+    t.account_id,
+    a.name AS account_name,
+    s.aspsp_name AS bank_name,
+    t.status,
+    t.amount,
+    t.currency,
+    t.credit_debit_indicator,
+    t.booking_date,
+    t.value_date,
+    t.transaction_date,
+    t.creditor_name,
+    t.debtor_name,
+    t.creditor_account_iban,
+    t.debtor_account_iban,
+    t.remittance_information,
+    t.balance_after_amount,
+    t.balance_after_currency,
+    t.bank_transaction_code,
+    t.promoted_from_status,
+    t.promoted_previous_amount,
+    a.in_consent,
+    a.iban
+FROM transactions t
+JOIN accounts a ON a.id = t.account_id
+JOIN eb_sessions s ON s.id = a.session_id
+WHERE t.status IN ('SCHD', 'PDNG')
+  AND t.booking_date IS NULL
+  AND t.account_id IN :accountIds
+  AND (:status IS NULL OR t.status = :status)
+  AND (
+      :search IS NULL
+      OR instr(lower(coalesce(t.creditor_name, '') || ' ' || coalesce(t.debtor_name, '')), lower(:search)) > 0
+      OR instr(lower(t.remittance_information), lower(:search)) > 0
+      OR instr(lower(coalesce(t.creditor_account_iban, '') || ' ' || coalesce(t.debtor_account_iban, '')), lower(:search)) > 0
+      -- bank_transaction_code: an INVISIBLE additive extra (the visible-text
+      -- rule's "extras never a substitute" clause) — kept for support lookups.
+      OR instr(lower(coalesce(t.bank_transaction_code, '')), lower(:search)) > 0
+      -- The account name renders in the row's subline — visible, findable.
+      OR instr(lower(coalesce(a.name, '')), lower(:search)) > 0
+      -- The synthetic headline (review-pass ruling e): a row whose whole
+      -- fallback chain is absent DISPLAYS the literal "Transaction"; the
+      -- search matches that headline (the term is a substring of it).
+      -- Canonical empty remittance encodings only ("[]", blank) — the store
+      -- serializes the array, never hand-writes it.
+      OR (
+          instr('transaction', lower(:search)) > 0
+          AND trim(coalesce(t.creditor_name, '')) = ''
+          AND trim(coalesce(t.debtor_name, '')) = ''
+          AND trim(coalesce(t.creditor_account_iban, '')) = ''
+          AND trim(coalesce(t.debtor_account_iban, '')) = ''
+          AND (t.remittance_information IS NULL OR trim(t.remittance_information) IN ('', '[]'))
+      )
+      -- Amount compare also accepts a comma-decimal token ("12,50" -> 12.50):
+      -- the TEXT clauses above still match the literal search unchanged.
+      OR (
+          :search GLOB '*[0-9]*'
+          AND (
+              ABS(CAST(t.amount AS REAL)) = ABS(CAST(:search AS REAL))
+              OR ABS(CAST(t.amount AS REAL)) = ABS(CAST(replace(:search, ',', '.') AS REAL))
+          )
+      )
+  )
+ORDER BY t.id ASC;
+
+-- The account filter's no-filter fallback: every account id (the default
+-- view is all accounts; the SPA always sends an explicit set, but the route
+-- must stand alone).
+selectAllAccountIds:
+SELECT id FROM accounts;

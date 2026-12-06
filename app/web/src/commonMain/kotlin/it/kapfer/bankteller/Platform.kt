@@ -206,6 +206,16 @@ expect fun formatAmountNumberForLocale(amount: String, currency: String, localeT
 expect fun formatDateForLocale(epochMillis: Long, localeTag: String): String?
 
 /**
+ * Locale-aware LONG calendar date (transaction-sync ruling (j) — universal
+ * localization): the section-header / detail-drawer form where space allows,
+ * e.g. "15 September 2026" (en-GB) or "15. September 2026" (de-AT). Formats
+ * [epochMillis] with the browser locale's long date style via
+ * `Intl.DateTimeFormat` on wasmJs — date only, no weekday, no time-of-day.
+ * Returns null when the timestamp is unrepresentable.
+ */
+expect fun formatDateLongForLocale(epochMillis: Long, localeTag: String): String?
+
+/**
  * Pure builder for the caveat line's date fragment (bank-connection-management
  * D7): maps the stored consent expiry to its rendered form. Parseable
  * timestamps format via [formatDateForLocale] with the browser locale;
@@ -214,6 +224,46 @@ expect fun formatDateForLocale(epochMillis: Long, localeTag: String): String?
  */
 internal fun consentCaveatDate(epochMillis: Long): String? =
     formatDateForLocale(epochMillis, browserLocaleTag())
+
+/**
+ * Which credential field of the login form is being edited. Drives the
+ * browser-level input hints ([applyLoginCredentialFieldHints]): the login
+ * screen's two fields are credentials, never free text.
+ */
+enum class LoginCredentialField {
+    Username,
+    Password,
+}
+
+/**
+ * The HTML `autocomplete` token for [field] — `username` / `current-password`,
+ * the standard sign-in autofill semantics. A pure mapping so the contract is
+ * unit-testable without a browser.
+ */
+fun loginCredentialAutocompleteToken(field: LoginCredentialField): String = when (field) {
+    LoginCredentialField.Username -> "username"
+    LoginCredentialField.Password -> "current-password"
+}
+
+/**
+ * Applies credential semantics to the browser element that currently receives
+ * the login form's keystrokes (fourth-round review: "login screen
+ * username+password fields behave as text inputs").
+ *
+ * Compose for Web renders text fields on a canvas and edits them through a
+ * hidden backing DOM input (`<input class="compose-backing-field">`); upstream
+ * hardcodes `autocorrect="on"`, `autocomplete="off"` and carries no
+ * `type`/autofill token, and `KeyboardOptions` does not reach those attributes
+ * (only `inputmode`/`enterkeyhint`). Browsers therefore treat the fields as
+ * generic free text — first-letter autocapitalization, auto-space after ".",
+ * autocorrect suggestions, no credential autofill.
+ *
+ * The web actual sets `autocorrect="off"`, `autocapitalize="off"`,
+ * `spellcheck="false"` and the [loginCredentialAutocompleteToken] on the
+ * focused backing input each time a login field gains focus (the input element
+ * is created per editing session). Non-web targets: inert no-op.
+ */
+expect fun applyLoginCredentialFieldHints(field: LoginCredentialField)
 
 /**
  * Standard (ISO 4217) fraction digits for [currency]; 2 for the vast

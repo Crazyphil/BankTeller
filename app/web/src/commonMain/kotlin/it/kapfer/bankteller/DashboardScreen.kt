@@ -86,6 +86,7 @@ import it.kapfer.bankteller.ui.components.DecisionBox
 import it.kapfer.bankteller.ui.components.AppTabBar
 import it.kapfer.bankteller.ui.components.appTabBarEntries
 import it.kapfer.bankteller.ui.components.dashboardTab
+import it.kapfer.bankteller.ui.components.transactionsTab
 import it.kapfer.bankteller.ui.components.settingsTab
 import it.kapfer.bankteller.ui.components.BankAvatar
 import it.kapfer.bankteller.ui.components.BankLogo
@@ -185,8 +186,9 @@ fun DashboardScreen(viewModel: AppViewModel) {
                 // hard-wired to "go to the other screen" would TOGGLE
                 // when the active tab is tapped.
                 onTabSelected = { tabId ->
-                    if (tabId == settingsTab.id) {
-                        viewModel.openSettingsTab()
+                    when (tabId) {
+                        transactionsTab.id -> viewModel.openTransactionsTab()
+                        settingsTab.id -> viewModel.openSettingsTab()
                     }
                 },
                 tabs = appTabBarEntries,
@@ -535,13 +537,26 @@ private fun ImportStep(viewModel: AppViewModel) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
         if (viewModel.importFailed) {
             Spacer(modifier = Modifier.height(Dimens.xxl))
+            // Partial-failure copy (spec: onboarding — wizard import step;
+            // transaction-sync): names exactly the failed part(s) — a
+            // balance-only or transaction-only failure says so; both/none
+            // keeps the established whole-run copy.
+            val failedParts = viewModel.importFailedParts
+            val (headline, body) = when (failedParts?.sorted()) {
+                listOf("balance") -> "We couldn't retrieve your balances just now." to
+                    "Your bank may be temporarily unavailable. You can retry the balances, or continue with your accounts showing no balances yet."
+                listOf("transaction") -> "We couldn't retrieve your transaction history just now." to
+                    "Your bank may be temporarily unavailable. You can retry the history import, or continue — the Transactions tab will pick it up on the next sync."
+                else -> "We couldn't retrieve your data just now." to
+                    "Your bank may be temporarily unavailable. You can retry, or continue with your accounts showing no balances yet."
+            }
             Text(
-                text = "We couldn't retrieve your balances just now.",
+                text = headline,
                 style = MaterialTheme.typography.headlineSmall,
             )
             Spacer(modifier = Modifier.height(Dimens.sm))
             Text(
-                text = "Your bank may be temporarily unavailable. You can retry, or continue with your accounts showing no balances yet.",
+                text = body,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

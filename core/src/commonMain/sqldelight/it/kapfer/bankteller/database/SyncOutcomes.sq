@@ -1,5 +1,9 @@
--- Per-account sync outcomes: one row per account balance fetch per run
--- (design D1 — outcomes as a linked table, not columns on `balances`).
+-- Per-account sync outcomes: one row per account fetch per run AND per fetch
+-- kind (design D1 — outcomes as a linked table, not columns on `balances`).
+-- The `kind` discriminator ('balance' | 'transaction', transaction-sync) keeps
+-- a run's transaction outcome independent of the same account's balance
+-- outcome: each account-run pair carries up to two rows, and the transaction
+-- fetch never overwrites the balance outcome.
 --
 -- `sync_log` remains the run header (status / error_code / error_message
 -- derivation there is UNCHANGED); this table adds the per-account truth the
@@ -14,6 +18,15 @@
 -- 'consent_dead' | 'consent_expired' when failed.
 -- fetched_at: epoch milliseconds of the fetch. Outcome rows are audit-grade
 -- history — retention/cleanup is out of scope for this change (design D1).
+-- kind: 'balance' | 'transaction' (transaction-sync — the fetch-kind
+-- discriminator). Existing single-kind rows migrate as 'balance' (7.sqm); the
+-- column default keeps that the natural insertion default. The balance and
+-- transaction outcomes of one account-run are independent rows (the existing
+-- insert path writes 'balance', the kind-aware insert below writes the
+-- transaction one). No unique key is declared: the established read shape
+-- resolves the latest row by id and deliberately tolerates multiple rows for
+-- an account-run (timestamp-tie tests), so the discriminator — not a
+-- uniqueness constraint — carries the separation.
 --
 -- FK edge policy (enable-db-foreign-keys): both FKs below are pure
 -- ownership edges (child data meaningless without its parent) and carry
@@ -32,7 +45,12 @@ CREATE TABLE sync_outcomes (
     error_bin TEXT,
     error_code TEXT,
     error_message TEXT,
-    fetched_at INTEGER NOT NULL
+    fetched_at INTEGER NOT NULL,
+    -- Fetch-kind discriminator (transaction-sync): 'balance' | 'transaction'.
+    -- Existing single-kind rows migrate as 'balance' (7.sqm); the default is
+    -- correct for every pre-existing row and for the established
+    -- insertSyncOutcome shape (the balance path).
+    kind TEXT NOT NULL DEFAULT 'balance'
 );
 
 CREATE INDEX sync_outcomes_account_fetched_idx ON sync_outcomes(account_id, fetched_at);
@@ -46,6 +64,14 @@ insertSyncOutcome:
 INSERT INTO sync_outcomes(sync_log_id, account_id, status, error_bin, error_code, error_message, fetched_at)
 VALUES (?, ?, ?, ?, ?, ?, ?);
 
+-- Kind-aware insert (transaction-sync): writes the independent 'transaction'
+-- outcome row for the same account-run without touching the balance outcome
+-- row. The transaction fetch uses this in a later task; the established
+-- insertSyncOutcome above keeps producing 'balance'-kind rows by default.
+insertSyncOutcomeOfKind:
+INSERT INTO sync_outcomes(sync_log_id, account_id, status, error_bin, error_code, error_message, fetched_at, kind)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
 -- Latest outcome per account. Runs are serialized on the engine's run mutex,
 -- so a higher id is always a later run: id DESC is the "latest" order (the
 -- fetched_at DESC key keeps the contract honest for clock anomalies, with id
@@ -53,6 +79,17 @@ VALUES (?, ?, ?, ?, ?, ?, ?);
 selectLatestOutcomeByAccountId:
 SELECT * FROM sync_outcomes
 WHERE account_id = ?
+ORDER BY fetched_at DESC, id DESC
+LIMIT 1;
+
+-- Latest outcome per account for ONE fetch kind. Once a run writes both kinds,
+-- the unfiltered selectors above resolve to the higher-id transaction row
+-- (transaction outcomes are inserted after their balance siblings), so callers
+-- that classify a specific fetch class MUST use these kind-filtered reads
+-- (transaction-sync task 3.1: kind-aware reads).
+selectLatestOutcomeByAccountIdAndKind:
+SELECT * FROM sync_outcomes
+WHERE account_id = ? AND kind = ?
 ORDER BY fetched_at DESC, id DESC
 LIMIT 1;
 
@@ -73,6 +110,37 @@ JOIN (
     FROM sync_outcomes AS o2
     JOIN sync_log AS l ON l.id = o2.sync_log_id
     WHERE o2.account_id IN ?
+    GROUP BY o2.account_id
+) latest ON o.id = latest.max_id;
+
+-- Latest outcome per account per kind for a set of accounts. The
+-- GET /api/accounts read path uses kind = 'balance' so the per-account
+-- sync_status keeps its established balance-fetch semantics once transaction
+-- outcomes exist for the same account-run (transaction-sync task 3.1). Same
+-- MAX(id) tie-break and the same sync_log join (orphan drop) as
+-- selectLatestOutcomesByAccountIds.
+selectLatestOutcomesByAccountIdsForKind:
+SELECT o.* FROM sync_outcomes AS o
+JOIN (
+    SELECT o2.account_id, MAX(o2.id) AS max_id
+    FROM sync_outcomes AS o2
+    JOIN sync_log AS l ON l.id = o2.sync_log_id
+    WHERE o2.account_id IN ? AND o2.kind = ?
+    GROUP BY o2.account_id
+) latest ON o.id = latest.max_id;
+
+-- Latest outcome of ONE kind per account among a session's `initial` (wizard
+-- import) runs. Used by the import endpoint's two-part balance/transaction
+-- status (transaction-sync task 3.2): a retry re-runs only the failed part, so
+-- per-kind latest (not the latest run overall) is the honest summary of the
+-- combined import across the original attempt and its retries.
+selectLatestInitialOutcomesByAccountIdsForKind:
+SELECT o.* FROM sync_outcomes AS o
+JOIN (
+    SELECT o2.account_id, MAX(o2.id) AS max_id
+    FROM sync_outcomes AS o2
+    JOIN sync_log AS l ON l.id = o2.sync_log_id
+    WHERE o2.account_id IN ? AND o2.kind = ? AND l.sync_type = 'initial'
     GROUP BY o2.account_id
 ) latest ON o.id = latest.max_id;
 

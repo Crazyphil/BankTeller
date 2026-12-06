@@ -1849,21 +1849,46 @@ private fun AuthProgressStep(viewModel: AppViewModel) {
             // first would consume the gesture and popup blockers would
             // suppress the window). The deterministic window name
             // re-focuses an already-open popup instead of duplicating it.
+            //
+            // D10 (SANDBOX catalog gating race fix): the button stays mounted
+            // but its ENABLEMENT is gated on the sandbox bank being resolvable
+            // while the ASPSP catalog is still Loading — otherwise the click's
+            // popup resolution can no-op and redirect without the credentials.
+            // The gating releases the moment the catalog leaves Loading (Loaded
+            // or Error) so a catalog failure never dead-ends the step.
+            //
+            // D10 revision 2 (single feedback location — the button): BOTH
+            // waits (catalog flight in SANDBOX, POST /api/auth in flight in
+            // every environment) ride the forward button's own leading brass
+            // ring (ActionButton.wait), differentiated only by tooltip copy.
+            // There is no placeholder card and no reserved status row — the
+            // first revision's two-spinner layout was withdrawn after review.
             val retryBank = viewModel.authRetryBank
             val retryPsuType = retryBank?.psuType
+            val sandboxGating = authProgressSandboxGatingActive(viewModel)
+            val authInFlight = viewModel.isLoading && authRedirectUrl == null && retryBank != null
+            val waitCopy = when {
+                sandboxGating -> "Loading bank details…"
+                authInFlight -> authProgressContactBankName(viewModel)
+                    ?.let { "Contacting $it…" }
+                    ?: "Contacting your bank…"
+                else -> null
+            }
             if (authFailed) {
                 if (retryBank != null && !retryPsuType.isNullOrBlank()) {
-                    ActionButton(
+                    AuthProgressForwardButton(
                         onClick = {
                             maybeOpenSandboxCredentialsPopup(viewModel)
                             redirectArmed = true
                             viewModel.retryAuth()
                         },
                         label = "Continue to your bank",
+                        enabled = !sandboxGating,
+                        waitCopy = waitCopy,
                     )
                 }
             } else if (authRedirectUrl != null) {
-                ActionButton(
+                AuthProgressForwardButton(
                     onClick = {
                         maybeOpenSandboxCredentialsPopup(viewModel)
                         authRedirectUrl?.let {
@@ -1872,6 +1897,8 @@ private fun AuthProgressStep(viewModel: AppViewModel) {
                         }
                     },
                     label = "Continue to your bank",
+                    enabled = !sandboxGating,
+                    waitCopy = waitCopy,
                 )
             } else if (retryBank != null && !retryPsuType.isNullOrBlank()) {
                 // Non-failure stage restore (route auth_progress, no in-memory
@@ -1879,13 +1906,15 @@ private fun AuthProgressStep(viewModel: AppViewModel) {
                 // POST /api/auth with the stored bank triple (user-initiated —
                 // the no-auto-start rule is not violated) and follows through
                 // to the redirect on success.
-                ActionButton(
+                AuthProgressForwardButton(
                     onClick = {
                         maybeOpenSandboxCredentialsPopup(viewModel)
                         redirectArmed = true
                         viewModel.retryAuth()
                     },
                     label = "Continue to your bank",
+                    enabled = !sandboxGating,
+                    waitCopy = waitCopy,
                 )
             }
         },
@@ -1897,18 +1926,20 @@ private fun AuthProgressStep(viewModel: AppViewModel) {
             AuthFailurePanel(viewModel)
         }
 
-        // Sandbox credentials panel (task 8.5/8.7): above the consent
-        // explainer, PERSISTING across auth retries (alongside the failure
-        // panel above). The footer carries the auto-open note — the Continue
-        // button opens this content in a popup on click. Sandbox environment
-        // only; a bank is always resolvable (stage bank or selection).
+        // Sandbox credentials panel (task 8.5/8.7, design D10 revision 2):
+        // above the consent explainer, PERSISTING across auth retries
+        // (alongside the failure panel above). The footer carries the auto-open
+        // note — the Continue button opens this content in a popup on click.
+        // During catalog flight the slot renders NOTHING (the wait lives in the
+        // forward button's leading ring); it renders the credentials panel on
+        // resolution and the catalog-failure card on Error/null (the manual
+        // docs path).
         if (viewModel.registrationEnvironment == "SANDBOX") {
-            authProgressSandboxBank(viewModel)?.let { bank ->
-                SandboxCredentialsPanel(
-                    bank = bank,
-                    showAutoOpenNote = true,
-                )
-            }
+            SandboxCredentialsPanelSlot(
+                bank = authProgressSandboxBank(viewModel),
+                catalogLoading = viewModel.aspspsState is AspspsState.Loading,
+                showAutoOpenNote = true,
+            )
         }
 
         // Commitment warning (advisory, D6 touchpoint 2): above the consent box
@@ -2071,6 +2102,83 @@ private fun authProgressSandboxBank(viewModel: AppViewModel): Aspssp? {
     val loaded = viewModel.aspspsState as? AspspsState.Loaded ?: return null
     return loaded.aspsps.firstOrNull {
         it.name == stageBank.aspspName && it.country == stageBank.aspspCountry
+    }
+}
+
+/**
+ * D10 SANDBOX catalog gating predicate (race fix): true while the AuthProgress
+ * forward button must stay DISABLED because the sandbox bank cannot be
+ * resolved and the ASPSP catalog is still `Loading`. The click-time popup
+ * resolution ([authProgressSandboxBank]) is null in that window, so an enabled
+ * button would redirect WITHOUT the account prompt opening.
+ *
+ * Releases (returns false) as soon as the catalog leaves `Loading` — both
+ * `Loaded` (the bank may or may not be present) and `Error` — so a catalog
+ * failure never dead-ends the step: the manual docs path stays operable and
+ * the failure card carries the caveat.
+ *
+ * Pure state-machine predicate (consumed by the AuthProgress forward action);
+ * exposed `internal` so [AppViewModelTest] can pin the gating at the
+ * state-machine level (rendered Compose inspection is manual).
+ */
+internal fun authProgressSandboxGatingActive(viewModel: AppViewModel): Boolean =
+    viewModel.registrationEnvironment == "SANDBOX" &&
+        viewModel.aspspsState is AspspsState.Loading &&
+        authProgressSandboxBank(viewModel) == null
+
+/**
+ * The bank name the in-flight status row names ("Contacting <Bank Name>…",
+ * D10): the re-authorization bank, the in-list selection, or the cold-boot
+ * stage bank, in that order. Null when unknown → the status row falls back to
+ * "Contacting your bank…".
+ */
+private fun authProgressContactBankName(viewModel: AppViewModel): String? =
+    viewModel.reAuthBank?.name?.takeIf { it.isNotBlank() }
+        ?: viewModel.selectedAspsp?.name?.takeIf { it.isNotBlank() }
+        ?: viewModel.stageBankFromState?.aspspName?.takeIf { it.isNotBlank() }
+
+/**
+ * The AuthProgress forward action with the D10 revision-2 wait treatment: the
+ * button stays mounted at all times (footprint rule — gating affects [enabled]
+ * only). The wait feedback rides INSIDE the button as a leading brass ring
+ * ([ActionButton.wait]); a [waitCopy] is wrapped as a [TooltipBox] on the same
+ * button ONLY while a wait state disables it (tooltip justification principle
+ * — never on the enabled button). The established tooltip mechanism
+ * ([TooltipBox] + [PlainTooltip]). The wait copy is also handed to
+ * [ActionButton.waitDescription] as the disabled-state description.
+ */
+@Composable
+private fun AuthProgressForwardButton(
+    onClick: () -> Unit,
+    label: String,
+    enabled: Boolean,
+    waitCopy: String?,
+) {
+    val waiting = waitCopy != null
+    if (waitCopy != null) {
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+            tooltip = {
+                PlainTooltip {
+                    Text(waitCopy)
+                }
+            },
+            state = rememberTooltipState(),
+        ) {
+            ActionButton(
+                onClick = onClick,
+                label = label,
+                enabled = enabled,
+                wait = waiting,
+                waitDescription = waitCopy,
+            )
+        }
+    } else {
+        ActionButton(
+            onClick = onClick,
+            label = label,
+            enabled = enabled,
+        )
     }
 }
 

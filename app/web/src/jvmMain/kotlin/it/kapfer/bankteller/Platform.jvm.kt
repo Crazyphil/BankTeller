@@ -119,3 +119,14 @@ actual fun formatDateForLocale(epochMillis: Long, localeTag: String): String? = 
 } catch (_: Exception) {
     null
 }
+
+actual fun formatDateLongForLocale(epochMillis: Long, localeTag: String): String? = try {
+    val formatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG)
+        .withLocale(Locale.forLanguageTag(localeTag))
+    formatter.format(Instant.ofEpochMilli(epochMillis).atZone(java.time.ZoneOffset.UTC))
+} catch (_: Exception) {
+    null
+}
+
+/** Non-web target — no DOM input element exists (inert no-op). */
+actual fun applyLoginCredentialFieldHints(field: LoginCredentialField) = Unit

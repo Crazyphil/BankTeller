@@ -168,14 +168,16 @@ class SemanticsContractTest {
             )
         }
         val tabs = onAllNodes(roleTabMatcher).fetchSemanticsNodes()
-        assertEquals(2, tabs.size, "both tab items expose Role.Tab")
+        assertEquals(3, tabs.size, "all three tab items expose Role.Tab")
         val byName = tabs.associateBy { node ->
             node.config.getOrNull(ContentDescription)?.firstOrNull()
                 ?: error("tab item carries its label as accessible name")
         }
         val dashboard = byName.getValue("Dashboard")
+        val transactions = byName.getValue("Transactions")
         val settings = byName.getValue("Settings")
         assertEquals(true, settings.config.getOrNull(Selected), "active tab declares Selected=true")
+        assertEquals(false, transactions.config.getOrNull(Selected), "inactive tab declares Selected=false")
         assertEquals(false, dashboard.config.getOrNull(Selected), "inactive tab declares Selected=false")
     }
 

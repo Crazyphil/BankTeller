@@ -15,6 +15,7 @@ import it.kapfer.bankteller.enablebanking.EnableBankingClient
 import it.kapfer.bankteller.enablebanking.EnableBankingCredentialProvider
 import it.kapfer.bankteller.enablebanking.PsuHeaders
 import it.kapfer.bankteller.enablebanking.SessionResult
+import it.kapfer.bankteller.enablebanking.TransactionsResult
 import it.kapfer.bankteller.module
 import it.kapfer.bankteller.server.DatabaseFactory
 import kotlinx.serialization.json.Json
@@ -114,6 +115,20 @@ class IncidentReplayE2ETest {
                 )
             }
         }
+
+        /**
+         * Transactions ride every run now (transaction-sync design D1). Keep the
+         * replay hermetic: an empty successful fetch, so the balance incidents
+         * under test are the only failure source.
+         */
+        override suspend fun getTransactions(
+            accountUid: String,
+            dateFrom: String?,
+            dateTo: String?,
+            transactionStatus: String?,
+            strategy: String?,
+            psuHeaders: PsuHeaders?,
+        ): TransactionsResult = TransactionsResult.Ok(emptyList())
 
         override fun close() {
             // The base class builds a real CIO HttpClient the scripted

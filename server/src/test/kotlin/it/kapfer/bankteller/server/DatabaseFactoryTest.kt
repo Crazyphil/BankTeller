@@ -6,6 +6,7 @@ import ch.qos.logback.core.read.ListAppender
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -625,11 +626,661 @@ class DatabaseFactoryTest {
     }
 
     // ------------------------------------------------------------------
+    // Migration 7 (transaction-sync): transactions table, outcome kind,
+    // account transaction watermark
+    // ------------------------------------------------------------------
+
+    /**
+     * Creates the exact schema a database had at the prior schema version (7):
+     * every migration-1..6 artifact, and none of migration 7's (no
+     * `transactions` table, no `sync_outcomes.kind` column, no
+     * `accounts.transaction_watermark` column). Mirrors the hand-written
+     * legacy fixtures the partial-path tests above use.
+     */
+    private fun createPriorVersionSchema(driver: JdbcSqliteDriver) {
+        driver.execute(
+            null,
+            "CREATE TABLE system_config (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)",
+            0,
+        )
+        driver.execute(
+            null,
+            """
+            CREATE TABLE eb_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL UNIQUE,
+                aspsp_name TEXT,
+                aspsp_country TEXT,
+                psu_type TEXT,
+                created_at INTEGER NOT NULL,
+                valid_until TEXT,
+                logo TEXT,
+                bic TEXT,
+                rate_limit_skip INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+            0,
+        )
+        driver.execute(
+            null,
+            """
+            CREATE TABLE accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL REFERENCES eb_sessions(id),
+                iban TEXT,
+                uid TEXT,
+                currency TEXT,
+                name TEXT,
+                identification_hash TEXT,
+                in_consent INTEGER NOT NULL DEFAULT 1
+            )
+            """.trimIndent(),
+            0,
+        )
+        driver.execute(
+            null,
+            """
+            CREATE TABLE balances (
+                account_id INTEGER NOT NULL PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                balance_amount TEXT NOT NULL,
+                currency TEXT NOT NULL,
+                balance_type TEXT NOT NULL,
+                reference_date TEXT,
+                fetched_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            0,
+        )
+        driver.execute(
+            null,
+            """
+            CREATE TABLE sync_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL REFERENCES eb_sessions(id) ON DELETE CASCADE,
+                sync_type TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                completed_at INTEGER,
+                status TEXT NOT NULL,
+                error_code TEXT,
+                error_message TEXT
+            )
+            """.trimIndent(),
+            0,
+        )
+        driver.execute(
+            null,
+            """
+            CREATE TABLE sync_outcomes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sync_log_id INTEGER NOT NULL REFERENCES sync_log(id) ON DELETE CASCADE,
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                status TEXT NOT NULL,
+                error_bin TEXT,
+                error_code TEXT,
+                error_message TEXT,
+                fetched_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            0,
+        )
+        driver.execute(null, "CREATE INDEX sync_outcomes_account_fetched_idx ON sync_outcomes(account_id, fetched_at)", 0)
+        driver.execute(null, "CREATE INDEX sync_outcomes_sync_log_idx ON sync_outcomes(sync_log_id)", 0)
+        driver.execute(
+            null,
+            """
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY NOT NULL,
+                username TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            0,
+        )
+        driver.execute(null, "CREATE INDEX sessions_username_idx ON sessions(username)", 0)
+        driver.execute(
+            null,
+            """
+            CREATE TABLE flow_records (
+                state_token TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                status TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            0,
+        )
+        driver.execute(null, "CREATE INDEX flow_records_owner_idx ON flow_records(owner)", 0)
+        driver.execute(
+            null,
+            """
+            CREATE TABLE eb_application (
+                id INTEGER PRIMARY KEY,
+                application_id TEXT,
+                private_key TEXT,
+                refresh_token TEXT,
+                email TEXT,
+                redirect_url TEXT,
+                ever_onboarded INTEGER,
+                missing_accounts TEXT
+            )
+            """.trimIndent(),
+            0,
+        )
+    }
+
+    /** Seeds the prior-version schema with data that must survive migration 7. */
+    private fun seedPriorVersionData(driver: JdbcSqliteDriver) {
+        driver.execute(null, "INSERT INTO system_config (key, value) VALUES ('jwt_signing_key', 'k')", 0)
+        driver.execute(
+            null,
+            "INSERT INTO eb_sessions (session_id, aspsp_name, aspsp_country, created_at) VALUES ('sess-v7', 'Bank', 'DE', 1)",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO accounts (session_id, iban, uid, currency, name, identification_hash) " +
+                "VALUES (1, 'DE1', 'uid-1', 'EUR', 'Acc', 'hash-1')",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO balances (account_id, balance_amount, currency, balance_type, fetched_at) " +
+                "VALUES (1, '10.00', 'EUR', 'CLBD', 1000)",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO sync_log (session_id, sync_type, started_at, completed_at, status) " +
+                "VALUES (1, 'manual', 1000, 2000, 'success')",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO sync_outcomes (sync_log_id, account_id, status, error_bin, error_code, error_message, fetched_at) " +
+                "VALUES (1, 1, 'error', 'transient', 'ASPSP_ERROR', 'boom', 1500)",
+            0,
+        )
+    }
+
+    @Test
+    fun `init migrates a database stamped at the prior schema version`() {
+        val path = newTempDbPath()
+        val driver = JdbcSqliteDriver("jdbc:sqlite:$path")
+        createPriorVersionSchema(driver)
+        seedPriorVersionData(driver)
+        driver.execute(null, "PRAGMA user_version = 7", 0)
+        driver.close()
+
+        System.setProperty("database.path", path)
+        val db = DatabaseFactory.init()
+
+        // Migration 7 applied: the transactions table exists (empty) and is
+        // writable with the full column set, including the order-preserving
+        // remittance JSON and the nullable sync-run reference.
+        assertTrue(
+            db.transactionsQueries.selectTransactionsByAccountId(1L).executeAsList().isEmpty(),
+            "the migrated database must carry an empty transactions table",
+        )
+        db.transactionsQueries.insertTransaction(
+            account_id = 1L,
+            status = "BOOK",
+            amount = "-12.34",
+            currency = "EUR",
+            credit_debit_indicator = "DBIT",
+            entry_reference = "ref-1",
+            booking_date = "2026-11-01",
+            value_date = null,
+            transaction_date = null,
+            creditor_name = "Shop",
+            debtor_name = null,
+            creditor_account_iban = null,
+            debtor_account_iban = "DE99",
+            remittance_information = """["Invoice 1","Thank you"]""",
+            balance_after_amount = "100.00",
+            balance_after_currency = "EUR",
+            bank_transaction_code = null,
+            sync_log_id = 1L,
+            created_at = 1_000L,
+            updated_at = 1_000L,
+        )
+        val transaction = db.transactionsQueries.selectTransactionsByAccountId(1L).executeAsOne()
+        assertEquals("BOOK", transaction.status)
+        assertEquals("""["Invoice 1","Thank you"]""", transaction.remittance_information)
+        assertEquals(1L, transaction.sync_log_id)
+
+        // The outcome-kind discriminator exists; the pre-existing single-kind
+        // row migrated as 'balance'-kind with its vocabulary intact.
+        val outcome = db.syncOutcomesQueries.selectLatestOutcomeByAccountId(1L).executeAsOne()
+        assertEquals("balance", outcome.kind)
+        assertEquals("error", outcome.status)
+        assertEquals("transient", outcome.error_bin)
+        assertEquals("ASPSP_ERROR", outcome.error_code)
+
+        // The watermark column exists, NULL for a pre-existing account.
+        assertNull(db.ebSessionsQueries.selectAccountById(1L).executeAsOne().transaction_watermark)
+
+        // Existing data survived the migration.
+        assertEquals("10.00", db.balancesQueries.selectBalanceByAccountId(1L).executeAsOne().balance_amount)
+        assertEquals("success", db.balancesQueries.selectLatestSyncLogBySessionId(1L).executeAsOne().status)
+        assertEquals("k", db.systemConfigQueries.selectValue("jwt_signing_key").executeAsOneOrNull())
+        // user_version now tracked, so a restart is a clean no-op.
+        DatabaseFactory.init()
+    }
+
+    @Test
+    fun `init migrates user_version 0 database in the prior v7-equivalent schema state`() {
+        val path = newTempDbPath()
+        // A pre-migration-7 database: the full migration-6 schema exists, but
+        // the transactions table, sync_outcomes.kind and
+        // accounts.transaction_watermark do NOT, and user_version was never
+        // written. The inference ladder must resolve the PRIOR version (not
+        // "assume latest") so migration 7 applies.
+        val driver = JdbcSqliteDriver("jdbc:sqlite:$path")
+        createPriorVersionSchema(driver)
+        seedPriorVersionData(driver)
+        driver.close()
+
+        System.setProperty("database.path", path)
+        val db = DatabaseFactory.init()
+
+        // Had the ladder assumed latest, no migration would have run and this
+        // query would fail with "no such table: transactions".
+        assertTrue(db.transactionsQueries.selectTransactionsByAccountId(1L).executeAsList().isEmpty())
+        // The new columns exist and the pre-existing outcome row is balance-kind.
+        assertEquals("balance", db.syncOutcomesQueries.selectLatestOutcomeByAccountId(1L).executeAsOne().kind)
+        assertNull(db.ebSessionsQueries.selectAccountById(1L).executeAsOne().transaction_watermark)
+        // Existing data survived.
+        assertEquals("10.00", db.balancesQueries.selectBalanceByAccountId(1L).executeAsOne().balance_amount)
+        assertEquals("k", db.systemConfigQueries.selectValue("jwt_signing_key").executeAsOneOrNull())
+        // user_version now tracked, so a restart is a clean no-op.
+        DatabaseFactory.init()
+    }
+
+    @Test
+    fun `migration marks existing sync outcome rows as balance kind`() {
+        val path = newTempDbPath()
+        val driver = JdbcSqliteDriver("jdbc:sqlite:$path")
+        createPriorVersionSchema(driver)
+        seedPriorVersionData(driver)
+        // A second existing outcome for the same account-run: the established
+        // read shape resolves timestamp ties by id and tolerates multiple rows,
+        // so the kind migration must relabel all of them.
+        driver.execute(
+            null,
+            "INSERT INTO sync_outcomes (sync_log_id, account_id, status, error_bin, error_code, error_message, fetched_at) " +
+                "VALUES (1, 1, 'success', NULL, NULL, NULL, 1600)",
+            0,
+        )
+        driver.close()
+
+        System.setProperty("database.path", path)
+        val db = DatabaseFactory.init()
+
+        // Both pre-existing rows become 'balance'-kind — no row is left
+        // unlabelled or labelled 'transaction'.
+        val factoryDriver = assertNotNull(DatabaseFactory.lastInitializedDriver)
+        assertEquals(2L, factoryDriver.rowCount("SELECT COUNT(*) FROM sync_outcomes WHERE kind = 'balance'"))
+        assertEquals(0L, factoryDriver.rowCount("SELECT COUNT(*) FROM sync_outcomes WHERE kind <> 'balance'"))
+
+        // A transaction outcome is an independent row: writing it leaves the
+        // migrated balance rows untouched (the same account-run now carries
+        // one row per kind).
+        db.syncOutcomesQueries.insertSyncOutcomeOfKind(
+            sync_log_id = 1L,
+            account_id = 1L,
+            status = "success",
+            error_bin = null,
+            error_code = null,
+            error_message = null,
+            fetched_at = 1_700L,
+            kind = "transaction",
+        )
+        assertEquals(2L, factoryDriver.rowCount("SELECT COUNT(*) FROM sync_outcomes WHERE kind = 'balance'"))
+        assertEquals(1L, factoryDriver.rowCount("SELECT COUNT(*) FROM sync_outcomes WHERE kind = 'transaction'"))
+        assertEquals(3L, factoryDriver.rowCount("SELECT COUNT(*) FROM sync_outcomes"))
+    }
+
+    // ------------------------------------------------------------------
+    // Migration 7 amendment (transaction-sync task 2.6): record-everything
+    // capture columns (design D9)
+    // ------------------------------------------------------------------
+
+    /** The design D9 record-everything capture columns of `transactions`. */
+    private val captureColumns = listOf(
+        "merchant_category_code",
+        "reference_number",
+        "reference_number_schema",
+        "exchange_rate",
+        "note",
+        "creditor_other_identification",
+        "creditor_other_scheme",
+        "debtor_other_identification",
+        "debtor_other_scheme",
+    )
+
+    /**
+     * Creates the exact schema a database had at schema version 8: the
+     * migration-1..7 artifacts (including the transactions table — BORN with
+     * the design D9 capture columns since task 2.6's in-place amendment —
+     * WITHOUT the migration-8 columns, `sync_outcomes.kind`, and
+     * `accounts.transaction_watermark`). Used for the v8 → v9 migration test
+     * and the v8-equivalent inference rung.
+     *
+     * [omittedCaptureColumns] builds the intermediate, un-amended transactions
+     * schema the partial-path inference tests need (a dev artifact, never a
+     * shipped state).
+     */
+    private fun createVersion8Schema(
+        driver: JdbcSqliteDriver,
+        omittedCaptureColumns: Set<String> = emptySet(),
+    ) {
+        createPriorVersionSchema(driver)
+        val captureDdl = captureColumns
+            .filterNot(omittedCaptureColumns::contains)
+            .joinToString("\n") { "$it TEXT," }
+        driver.execute(
+            null,
+            """
+            CREATE TABLE transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                status TEXT NOT NULL,
+                amount TEXT NOT NULL,
+                currency TEXT NOT NULL,
+                credit_debit_indicator TEXT NOT NULL,
+                entry_reference TEXT,
+                booking_date TEXT,
+                value_date TEXT,
+                transaction_date TEXT,
+                creditor_name TEXT,
+                debtor_name TEXT,
+                creditor_account_iban TEXT,
+                debtor_account_iban TEXT,
+                remittance_information TEXT,
+                balance_after_amount TEXT,
+                balance_after_currency TEXT,
+                bank_transaction_code TEXT,
+                $captureDdl
+                sync_log_id INTEGER REFERENCES sync_log(id) ON DELETE SET NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            0,
+        )
+        driver.execute(null, "CREATE INDEX transactions_account_booking_idx ON transactions(account_id, booking_date)", 0)
+        driver.execute(null, "CREATE INDEX transactions_sync_log_idx ON transactions(sync_log_id)", 0)
+        driver.execute(null, "ALTER TABLE sync_outcomes ADD COLUMN kind TEXT NOT NULL DEFAULT 'balance'", 0)
+        driver.execute(null, "ALTER TABLE accounts ADD COLUMN transaction_watermark TEXT", 0)
+    }
+
+    /** Seeds the version-8 schema with data that must survive migration 8. */
+    private fun seedVersion8Data(driver: JdbcSqliteDriver) {
+        seedPriorVersionData(driver)
+        driver.execute(
+            null,
+            "INSERT INTO transactions (account_id, status, amount, currency, credit_debit_indicator, " +
+                "entry_reference, booking_date, creditor_name, sync_log_id, created_at, updated_at) " +
+                "VALUES (1, 'BOOK', '-9.99', 'EUR', 'DBIT', 'ref-old', '2026-10-01', 'OldShop', 1, 100, 100)",
+            0,
+        )
+    }
+
+    @Test
+    fun `init migrates a database stamped at schema version 8 and preserves transaction data`() {
+        val path = newTempDbPath()
+        val driver = JdbcSqliteDriver("jdbc:sqlite:$path")
+        createVersion8Schema(driver)
+        seedVersion8Data(driver)
+        driver.execute(null, "PRAGMA user_version = 8", 0)
+        driver.close()
+
+        System.setProperty("database.path", path)
+        val db = DatabaseFactory.init()
+
+        // Migration 8 applied: the generated mapper (which reads every column)
+        // succeeds, and the pre-existing row carries the additive defaults.
+        val transaction = db.transactionsQueries.selectTransactionsByAccountId(1L).executeAsOne()
+        assertEquals("ref-old", transaction.entry_reference)
+        assertEquals("-9.99", transaction.amount)
+        assertNull(transaction.content_hash, "legacy rows migrate with a NULL content hash")
+        assertEquals(0L, transaction.pending_absence_streak, "legacy rows start with absence streak 0")
+        assertNull(transaction.promoted_from_status)
+        assertNull(transaction.promoted_previous_amount)
+        assertEquals(1L, transaction.sync_log_id, "the historical run reference must survive")
+
+        // Existing data survives across the untouched tables.
+        assertEquals("10.00", db.balancesQueries.selectBalanceByAccountId(1L).executeAsOne().balance_amount)
+        assertEquals("balance", db.syncOutcomesQueries.selectLatestOutcomeByAccountId(1L).executeAsOne().kind)
+        assertEquals("k", db.systemConfigQueries.selectValue("jwt_signing_key").executeAsOneOrNull())
+
+        // The new columns are tracked in the schema ladder.
+        val factoryDriver = assertNotNull(DatabaseFactory.lastInitializedDriver)
+        assertEquals(1L, factoryDriver.rowCount("SELECT COUNT(*) FROM pragma_table_info('transactions') WHERE name = 'content_hash'"))
+        assertEquals(1L, factoryDriver.rowCount("SELECT COUNT(*) FROM pragma_table_info('transactions') WHERE name = 'pending_absence_streak'"))
+        assertEquals(1L, factoryDriver.rowCount("SELECT COUNT(*) FROM pragma_table_info('transactions') WHERE name = 'promoted_from_status'"))
+        assertEquals(1L, factoryDriver.rowCount("SELECT COUNT(*) FROM pragma_table_info('transactions') WHERE name = 'promoted_previous_amount'"))
+
+        // user_version now tracked, so a restart is a clean no-op.
+        DatabaseFactory.init()
+    }
+
+    @Test
+    fun `init migrates user_version 0 database in the prior v8-equivalent schema state`() {
+        val path = newTempDbPath()
+        // A pre-migration-8 database: the full migration-7 schema exists
+        // (transactions table + sync_outcomes.kind + account watermark), but
+        // the migration-8 identity/pending columns do NOT, and user_version was
+        // never written. The ladder must resolve the PRIOR version (not "assume
+        // latest") so migration 8 applies.
+        val driver = JdbcSqliteDriver("jdbc:sqlite:$path")
+        createVersion8Schema(driver)
+        seedVersion8Data(driver)
+        driver.close()
+
+        System.setProperty("database.path", path)
+        val db = DatabaseFactory.init()
+
+        // Had the ladder assumed latest, migration 8 would not have run and the
+        // generated mapper's read of content_hash would fail ("no such column").
+        val transaction = db.transactionsQueries.selectTransactionsByAccountId(1L).executeAsOne()
+        assertNull(transaction.content_hash)
+        assertEquals(0L, transaction.pending_absence_streak)
+
+        // Existing data survived.
+        assertEquals("10.00", db.balancesQueries.selectBalanceByAccountId(1L).executeAsOne().balance_amount)
+        assertEquals("k", db.systemConfigQueries.selectValue("jwt_signing_key").executeAsOneOrNull())
+        // user_version now tracked, so a restart is a clean no-op.
+        DatabaseFactory.init()
+    }
+
+    @Test
+    fun `migration 7 creates the transactions table with all record-everything capture columns`() {
+        val path = newTempDbPath()
+        val driver = JdbcSqliteDriver("jdbc:sqlite:$path")
+        createPriorVersionSchema(driver)
+        seedPriorVersionData(driver)
+        driver.close()
+
+        System.setProperty("database.path", path)
+        val db = DatabaseFactory.init()
+        val factoryDriver = assertNotNull(DatabaseFactory.lastInitializedDriver)
+
+        // The table is BORN with every capture column: TEXT and nullable.
+        for (column in captureColumns) {
+            assertEquals(
+                1L,
+                factoryDriver.rowCount(
+                    "SELECT COUNT(*) FROM pragma_table_info('transactions') " +
+                        "WHERE name = '$column' AND type = 'TEXT' AND \"notnull\" = 0",
+                ),
+                "transactions.$column must be created as a nullable TEXT column",
+            )
+        }
+
+        // A row written through the base insert statement (which does not name
+        // the capture columns) reads back with all of them NULL — nullable at
+        // the row level; mapping the fields through the store is task 2.7.
+        db.transactionsQueries.insertTransaction(
+            account_id = 1L,
+            status = "BOOK",
+            amount = "-9.99",
+            currency = "EUR",
+            credit_debit_indicator = "DBIT",
+            entry_reference = "ref-new",
+            booking_date = "2026-10-02",
+            value_date = null,
+            transaction_date = null,
+            creditor_name = "NewShop",
+            debtor_name = null,
+            creditor_account_iban = null,
+            debtor_account_iban = null,
+            remittance_information = "[]",
+            balance_after_amount = null,
+            balance_after_currency = "EUR",
+            bank_transaction_code = null,
+            sync_log_id = 1L,
+            created_at = 200L,
+            updated_at = 200L,
+        )
+        val transaction = db.transactionsQueries.selectTransactionsByAccountId(1L).executeAsOne()
+        assertEquals("ref-new", transaction.entry_reference)
+        assertNull(transaction.merchant_category_code)
+        assertNull(transaction.reference_number)
+        assertNull(transaction.reference_number_schema)
+        assertNull(transaction.exchange_rate)
+        assertNull(transaction.note)
+        assertNull(transaction.creditor_other_identification)
+        assertNull(transaction.creditor_other_scheme)
+        assertNull(transaction.debtor_other_identification)
+        assertNull(transaction.debtor_other_scheme)
+
+        // The columns accept the captured wire values verbatim (the exchange
+        // rate stays TEXT — the EB wire factor is a string).
+        factoryDriver.execute(
+            null,
+            "UPDATE transactions SET merchant_category_code = '5411', reference_number = 'RF07', " +
+                "reference_number_schema = 'INTL', exchange_rate = '0.8555', note = 'bank note', " +
+                "creditor_other_identification = 'ID-1', creditor_other_scheme = 'SCHEME', " +
+                "debtor_other_identification = 'ID-2', debtor_other_scheme = 'SCHEME2' " +
+                "WHERE entry_reference = 'ref-new'",
+            0,
+        )
+        val captured = db.transactionsQueries.selectTransactionsByAccountId(1L).executeAsOne()
+        assertEquals("5411", captured.merchant_category_code)
+        assertEquals("RF07", captured.reference_number)
+        assertEquals("INTL", captured.reference_number_schema)
+        assertEquals("0.8555", captured.exchange_rate)
+        assertEquals("bank note", captured.note)
+        assertEquals("ID-1", captured.creditor_other_identification)
+        assertEquals("SCHEME", captured.creditor_other_scheme)
+        assertEquals("ID-2", captured.debtor_other_identification)
+        assertEquals("SCHEME2", captured.debtor_other_scheme)
+
+        // Existing tables' data survives the migration untouched.
+        assertEquals("10.00", db.balancesQueries.selectBalanceByAccountId(1L).executeAsOne().balance_amount)
+        assertEquals("balance", db.syncOutcomesQueries.selectLatestOutcomeByAccountId(1L).executeAsOne().kind)
+        assertEquals("k", db.systemConfigQueries.selectValue("jwt_signing_key").executeAsOneOrNull())
+        assertEquals("hash-1", db.ebSessionsQueries.selectAccountById(1L).executeAsOne().identification_hash)
+
+        // user_version now tracked, so a restart is a clean no-op.
+        DatabaseFactory.init()
+    }
+
+    @Test
+    fun `init resolves a v8 database missing merchant_category_code to the prior version`() {
+        val path = newTempDbPath()
+        val driver = JdbcSqliteDriver("jdbc:sqlite:$path")
+        createVersion8Schema(driver, omittedCaptureColumns = setOf("merchant_category_code"))
+        seedVersion8Data(driver)
+        driver.close()
+
+        System.setProperty("database.path", path)
+        // The top rung requires the transactions table WITH all capture
+        // columns. Without merchant_category_code the database is the
+        // intermediate, un-amended pre-release state: it resolves to the PRIOR
+        // version, so migration 7 (the amended migration) re-runs wholesale.
+        // The re-run fails loudly on the already-applied ALTERs — the accepted
+        // pre-release ruling: that dev database is recreated, never silently
+        // migrated (the schema carries no upgrade path for it by ruling).
+        val failure = assertFailsWith<Exception> { DatabaseFactory.init() }
+        assertTrue(
+            failure.message.orEmpty().contains("duplicate column"),
+            "expected the wholesale migration-7 re-run to fail on the already-applied ALTER, got: ${failure.message}",
+        )
+    }
+
+    @Test
+    fun `init resolves a v8 database missing the other-identification columns to the prior version`() {
+        val path = newTempDbPath()
+        val driver = JdbcSqliteDriver("jdbc:sqlite:$path")
+        createVersion8Schema(
+            driver,
+            omittedCaptureColumns = setOf(
+                "creditor_other_identification",
+                "creditor_other_scheme",
+                "debtor_other_identification",
+                "debtor_other_scheme",
+            ),
+        )
+        seedVersion8Data(driver)
+        driver.close()
+
+        System.setProperty("database.path", path)
+        val failure = assertFailsWith<Exception> { DatabaseFactory.init() }
+        assertTrue(
+            failure.message.orEmpty().contains("duplicate column"),
+            "expected the wholesale migration-7 re-run to fail on the already-applied ALTER, got: ${failure.message}",
+        )
+    }
+
+    @Test
+    fun `init resolves a v8 database missing each remaining capture column group to the prior version`() {
+        // reference_number, reference_number_schema, exchange_rate and note are
+        // separate capture groups; each one's absence independently demotes the
+        // database to the prior version (all six groups together are covered by
+        // this test plus the two above).
+        for (missingColumn in listOf("reference_number", "reference_number_schema", "exchange_rate", "note")) {
+            val path = newTempDbPath()
+            val driver = JdbcSqliteDriver("jdbc:sqlite:$path")
+            createVersion8Schema(driver, omittedCaptureColumns = setOf(missingColumn))
+            seedVersion8Data(driver)
+            driver.close()
+
+            System.setProperty("database.path", path)
+            val failure = assertFailsWith<Exception>(message = "missing capture column: $missingColumn") {
+                DatabaseFactory.init()
+            }
+            assertTrue(
+                failure.message.orEmpty().contains("duplicate column"),
+                "missing $missingColumn: expected the wholesale migration-7 re-run to fail on the " +
+                    "already-applied ALTER, got: ${failure.message}",
+            )
+        }
+    }
+
+
+    // ------------------------------------------------------------------
     // Foreign-key enforcement (enable-db-foreign-keys)
     // ------------------------------------------------------------------
 
     /** Reads a pragma as a Long on the given raw driver. */
     private fun JdbcSqliteDriver.pragmaLong(sql: String): Long = executeQuery<Long>(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            app.cash.sqldelight.db.QueryResult.Value(if (cursor.next().value) (cursor.getLong(0) ?: 0L) else 0L)
+        },
+        parameters = 0,
+    ).value
+
+    /** Runs a single-column COUNT-style query on a raw driver (migration assertions). */
+    private fun JdbcSqliteDriver.rowCount(sql: String): Long = executeQuery<Long>(
         identifier = null,
         sql = sql,
         mapper = { cursor ->

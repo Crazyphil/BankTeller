@@ -6,6 +6,8 @@ import it.kapfer.bankteller.enablebanking.*
 import it.kapfer.bankteller.server.DatabaseFactory
 import kotlin.test.*
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.jsonArray
@@ -49,18 +51,39 @@ class BalanceSyncEngineTest {
         data class Error(val statusCode: Int?, val message: String, val errorCode: String? = null) : FakeBalanceOutcome()
     }
 
+    /** Per-account transaction result configured by the test. */
+    sealed class FakeTransactionOutcome {
+        data class Ok(val transactions: List<TransactionResource> = emptyList()) : FakeTransactionOutcome()
+        data class Error(val statusCode: Int?, val message: String, val errorCode: String? = null) : FakeTransactionOutcome()
+    }
+
+    /** One recorded `getTransactions` call's arguments. */
+    data class TransactionCall(
+        val uid: String,
+        val dateFrom: String?,
+        val dateTo: String?,
+        val strategy: String?,
+        val psuHeaders: PsuHeaders?,
+    )
+
     /**
-     * Fake EB client: getSession/getBalances results are keyed by EB session
-     * id / account uid. `gate` when non-null must be opened (countDown) before
-     * any getBalances call proceeds — used to hold a run in flight.
+     * Fake EB client: getSession/getBalances/getTransactions results are keyed
+     * by EB session id / account uid. `gate` when non-null must be opened
+     * (countDown) before any getBalances call proceeds — used to hold a run in
+     * flight.
      */
     private class FakeClient(
         val gate: CountDownLatch? = null,
         val enteredBalanceFetch: CountDownLatch? = null,
+        val enteredTransactionFetch: CountDownLatch? = null,
+        /** Gates ONLY the transaction fetch; falls back to [gate] when absent. */
+        val transactionGate: CountDownLatch? = null,
     ) : EnableBankingClient(testCredentialProvider) {
         var sessionResults = mutableMapOf<String, SessionResult>()
         var balanceResults = mutableMapOf<String, FakeBalanceOutcome>()
+        var transactionResults = mutableMapOf<String, FakeTransactionOutcome>()
         val balanceCalls = mutableListOf<Pair<String, PsuHeaders?>>()
+        val transactionCalls = mutableListOf<TransactionCall>()
         val sessionCalls = mutableListOf<String>()
         var closed = false
 
@@ -76,6 +99,23 @@ class BalanceSyncEngineTest {
             return when (val outcome = balanceResults[accountUid] ?: FakeBalanceOutcome.Ok(emptyList())) {
                 is FakeBalanceOutcome.Ok -> BalancesResult.Ok(outcome.entries)
                 is FakeBalanceOutcome.Error -> BalancesResult.Error(outcome.statusCode, outcome.errorCode, outcome.message)
+            }
+        }
+
+        override suspend fun getTransactions(
+            accountUid: String,
+            dateFrom: String?,
+            dateTo: String?,
+            transactionStatus: String?,
+            strategy: String?,
+            psuHeaders: PsuHeaders?,
+        ): TransactionsResult {
+            enteredTransactionFetch?.countDown()
+            (transactionGate ?: gate)?.await(10, TimeUnit.SECONDS)
+            transactionCalls.add(TransactionCall(accountUid, dateFrom, dateTo, strategy, psuHeaders))
+            return when (val outcome = transactionResults[accountUid] ?: FakeTransactionOutcome.Ok()) {
+                is FakeTransactionOutcome.Ok -> TransactionsResult.Ok(outcome.transactions)
+                is FakeTransactionOutcome.Error -> TransactionsResult.Error(outcome.statusCode, outcome.errorCode, outcome.message)
             }
         }
 
@@ -104,6 +144,29 @@ class BalanceSyncEngineTest {
             referenceDate = "2026-10-01",
             lastChangeDateTime = null,
         )
+
+    /** A transaction fixture; defaults to a booked EUR 10.00 debit. */
+    private fun bookedTx(
+        reference: String?,
+        bookingDate: String,
+        status: String = "BOOK",
+        amount: String = "10.00",
+        counterparty: String = "Shop",
+    ) = TransactionResource(
+        status = status,
+        transactionAmount = TransactionAmount(currency = "EUR", amount = amount),
+        creditDebitIndicator = "DBIT",
+        entryReference = reference,
+        bookingDate = bookingDate,
+        debtor = TransactionParty(name = counterparty),
+        remittanceInformation = listOf("Invoice 1"),
+    )
+
+    private fun watermarkOf(db: BankTellerDatabase, sessionRowId: Long): String? =
+        db.ebSessionsQueries
+            .selectAccountsBySessionIds(listOf(sessionRowId))
+            .executeAsOne()
+            .transaction_watermark
 
     // =====================================================================
     // Debounce (manual cooldown)
@@ -1059,13 +1122,13 @@ class BalanceSyncEngineTest {
         assertEquals("error", log.status)
         for (uid in listOf("u1", "u2", "u4", "u5")) {
             val outcome = db.syncOutcomesQueries
-                .selectLatestOutcomeByAccountId(accounts.getValue(uid).id)
+                .selectLatestOutcomeByAccountIdAndKind(accounts.getValue(uid).id, "balance")
                 .executeAsOne()
             assertEquals("success", outcome.status, "account $uid")
             assertNull(outcome.error_bin, "account $uid")
         }
         val failed = db.syncOutcomesQueries
-            .selectLatestOutcomeByAccountId(accounts.getValue("u3").id)
+            .selectLatestOutcomeByAccountIdAndKind(accounts.getValue("u3").id, "balance")
             .executeAsOne()
         assertEquals("error", failed.status)
         assertEquals("transient", failed.error_bin)
@@ -1100,7 +1163,7 @@ class BalanceSyncEngineTest {
         engine.triggerUserRun(PsuHeaders("1.2.3.4", "UA"), "manual")
         waitUntil { !engine.isSyncInProgress() }
 
-        val outcome = db.syncOutcomesQueries.selectLatestOutcomeByAccountId(account.id).executeAsOne()
+        val outcome = db.syncOutcomesQueries.selectLatestOutcomeByAccountIdAndKind(account.id, "balance").executeAsOne()
         assertEquals("error", outcome.status)
         assertEquals("transient", outcome.error_bin)
         val message = assertNotNull(outcome.error_message)
@@ -1126,7 +1189,7 @@ class BalanceSyncEngineTest {
         engine.triggerUserRun(PsuHeaders("1.2.3.4", "UA"), "manual")
         waitUntil { !engine.isSyncInProgress() }
 
-        val outcome = db.syncOutcomesQueries.selectLatestOutcomeByAccountId(account.id).executeAsOne()
+        val outcome = db.syncOutcomesQueries.selectLatestOutcomeByAccountIdAndKind(account.id, "balance").executeAsOne()
         assertEquals("rate_limited", outcome.status)
         assertEquals("rate_limited", outcome.error_bin)
         assertEquals("Too Many Requests", outcome.error_message)
@@ -1322,6 +1385,301 @@ class BalanceSyncEngineTest {
         assertTrue(isConsentExpired("1970-01-01T00:00:00.000Z", nowMillis = 1_000_000L))
         // An explicit offset is honoured (00:30+02:00 is 1969-12-31T22:30Z).
         assertTrue(isConsentExpired("1970-01-01T00:30:00+02:00", nowMillis = 1_000_000L))
+    }
+
+    // =====================================================================
+    // transaction-sync tasks 3.1/3.2 — engine-level transaction fetch
+    // =====================================================================
+
+    @Test
+    fun `transaction fetch advances the watermark and the next fetch starts there`() {
+        val db = freshDb()
+        val store = it.kapfer.bankteller.onboarding.EbSessionStore(db)
+        val sessionRow = seedSession(db, store, "s1", it.kapfer.bankteller.onboarding.EbSessionStore.MergedAccount("DE1", "u1", "EUR", "Giro"))
+        val account = db.ebSessionsQueries.selectAccountsBySessionIds(listOf(sessionRow)).executeAsOne()
+        val psu = PsuHeaders("1.2.3.4", "UA")
+        val client = FakeClient().apply {
+            transactionResults["u1"] = FakeTransactionOutcome.Ok(listOf(bookedTx("r1", "2026-09-15")))
+        }
+        val engine = BalanceSyncEngine(db) { client }
+
+        engine.triggerUserRun(psu, "manual", nowMillis = 1_000_000L)
+        waitUntil { !engine.isSyncInProgress() }
+
+        assertEquals(
+            "2026-09-15",
+            db.ebSessionsQueries.selectAccountById(account.id).executeAsOne().transaction_watermark,
+            "a successful fetch advances the watermark to the latest booked date",
+        )
+        val firstCall = client.transactionCalls.single()
+        assertEquals(
+            LocalDate.now(ZoneOffset.UTC).minusDays(90).toString(),
+            firstCall.dateFrom,
+            "a NULL watermark starts from the 90-day lookback",
+        )
+        assertEquals("default", firstCall.strategy)
+        assertNull(firstCall.dateTo)
+        assertEquals(psu, firstCall.psuHeaders)
+
+        client.transactionResults["u1"] = FakeTransactionOutcome.Ok(listOf(bookedTx("r2", "2026-09-20")))
+        engine.triggerUserRun(psu, "manual", nowMillis = System.currentTimeMillis() + 120_000L)
+        waitUntil { !engine.isSyncInProgress() }
+
+        assertEquals("2026-09-15", client.transactionCalls.last().dateFrom, "the stored watermark is the next date_from")
+        assertEquals("2026-09-20", watermarkOf(db, sessionRow))
+    }
+
+    @Test
+    fun `failed transaction fetch holds the watermark`() {
+        val db = freshDb()
+        val store = it.kapfer.bankteller.onboarding.EbSessionStore(db)
+        val sessionRow = seedSession(db, store, "s1", it.kapfer.bankteller.onboarding.EbSessionStore.MergedAccount("DE1", "u1", "EUR", "Giro"))
+        val client = FakeClient().apply {
+            transactionResults["u1"] = FakeTransactionOutcome.Ok(listOf(bookedTx("r1", "2026-09-15")))
+        }
+        val engine = BalanceSyncEngine(db) { client }
+
+        engine.triggerUserRun(PsuHeaders("1.2.3.4", "UA"), "manual", nowMillis = 1_000_000L)
+        waitUntil { !engine.isSyncInProgress() }
+        assertEquals("2026-09-15", watermarkOf(db, sessionRow))
+
+        client.transactionResults["u1"] = FakeTransactionOutcome.Error(500, "ASPSP temporarily unavailable")
+        engine.triggerUserRun(PsuHeaders("1.2.3.4", "UA"), "manual", nowMillis = System.currentTimeMillis() + 120_000L)
+        waitUntil { !engine.isSyncInProgress() }
+
+        assertEquals("2026-09-15", watermarkOf(db, sessionRow), "a failed fetch must not advance the watermark")
+        val log = db.balancesQueries.selectLatestSyncLogBySessionId(sessionRow).executeAsOne()
+        assertEquals("error", log.status)
+    }
+
+    @Test
+    fun `future-dated and pending rows never advance the watermark past today`() {
+        // Review finding B3: a future-dated SCHD/BOOK row must never become the
+        // next ongoing fetch's date_from — EB rejects a future date_from with
+        // DATE_FROM_IN_FUTURE, failing the account's fetch on every run until
+        // the calendar passes the stored date. The PDNG exclusion stays too.
+        val db = freshDb()
+        val store = it.kapfer.bankteller.onboarding.EbSessionStore(db)
+        val sessionRow = seedSession(db, store, "s1", it.kapfer.bankteller.onboarding.EbSessionStore.MergedAccount("DE1", "u1", "EUR", "Giro"))
+        val today = LocalDate.now(ZoneOffset.UTC)
+        val past = today.minusDays(5)
+        val client = FakeClient().apply {
+            transactionResults["u1"] = FakeTransactionOutcome.Ok(
+                listOf(
+                    bookedTx("r1", past.toString()),
+                    bookedTx("r2", today.plusDays(30).toString(), status = "SCHD"),
+                    bookedTx("r3", today.minusDays(1).toString(), status = "PDNG"),
+                )
+            )
+        }
+        val engine = BalanceSyncEngine(db) { client }
+
+        engine.triggerUserRun(PsuHeaders("1.2.3.4", "UA"), "manual", nowMillis = 1_000_000L)
+        waitUntil { !engine.isSyncInProgress() }
+
+        val stored = assertNotNull(watermarkOf(db, sessionRow))
+        assertEquals(past.toString(), stored, "neither the future SCHD row nor the PDNG row may advance the cursor")
+        assertTrue(stored <= today.toString(), "the watermark is capped at today (UTC), was: $stored")
+
+        // The NEXT ongoing fetch starts from the capped cursor — never a
+        // future date (the DATE_FROM_IN_FUTURE failure mode).
+        engine.triggerUserRun(PsuHeaders("1.2.3.4", "UA"), "manual", nowMillis = System.currentTimeMillis() + 120_000L)
+        waitUntil { !engine.isSyncInProgress() }
+        assertEquals(past.toString(), client.transactionCalls.last().dateFrom)
+    }
+
+    @Test
+    fun `one run records independent balance and transaction outcome rows`() {
+        val db = freshDb()
+        val store = it.kapfer.bankteller.onboarding.EbSessionStore(db)
+        val sessionRow = seedSession(db, store, "s1", it.kapfer.bankteller.onboarding.EbSessionStore.MergedAccount("DE1", "u1", "EUR", "Giro"))
+        val account = db.ebSessionsQueries.selectAccountsBySessionIds(listOf(sessionRow)).executeAsOne()
+        val client = FakeClient().apply {
+            balanceResults["u1"] = FakeBalanceOutcome.Ok(listOf(balanceEntry()))
+            transactionResults["u1"] = FakeTransactionOutcome.Ok(listOf(bookedTx("r1", "2026-09-15")))
+        }
+        val engine = BalanceSyncEngine(db) { client }
+
+        engine.triggerUserRun(PsuHeaders("1.2.3.4", "UA"), "manual")
+        waitUntil { !engine.isSyncInProgress() }
+
+        val balanceOutcome = db.syncOutcomesQueries
+            .selectLatestOutcomeByAccountIdAndKind(account.id, "balance")
+            .executeAsOne()
+        val transactionOutcome = db.syncOutcomesQueries
+            .selectLatestOutcomeByAccountIdAndKind(account.id, "transaction")
+            .executeAsOne()
+        assertEquals("success", balanceOutcome.status)
+        assertEquals("success", transactionOutcome.status)
+        assertEquals(2L, db.syncOutcomesQueries.countOutcomesBySessionId(sessionRow).executeAsOne(), "one row per fetch kind")
+
+        val log = db.balancesQueries.selectLatestSyncLogBySessionId(sessionRow).executeAsOne()
+        assertEquals("success", log.status, "success requires BOTH kinds to succeed")
+    }
+
+    @Test
+    fun `balance success with transaction failure records the run error`() {
+        val db = freshDb()
+        val store = it.kapfer.bankteller.onboarding.EbSessionStore(db)
+        val sessionRow = seedSession(db, store, "s1", it.kapfer.bankteller.onboarding.EbSessionStore.MergedAccount("DE1", "u1", "EUR", "Giro"))
+        val account = db.ebSessionsQueries.selectAccountsBySessionIds(listOf(sessionRow)).executeAsOne()
+        val client = FakeClient().apply {
+            balanceResults["u1"] = FakeBalanceOutcome.Ok(listOf(balanceEntry()))
+            transactionResults["u1"] = FakeTransactionOutcome.Error(502, "ASPSP unavailable", "ASPSP_ERROR")
+        }
+        val engine = BalanceSyncEngine(db) { client }
+
+        engine.triggerUserRun(PsuHeaders("1.2.3.4", "UA"), "manual")
+        waitUntil { !engine.isSyncInProgress() }
+
+        val log = db.balancesQueries.selectLatestSyncLogBySessionId(sessionRow).executeAsOne()
+        assertEquals("error", log.status, "a transaction failure fails the mixed run even when balances succeeded")
+
+        // The two kinds stay independent: the balance outcome still reports
+        // its own success, the transaction outcome its own failure.
+        val balanceOutcome = db.syncOutcomesQueries
+            .selectLatestOutcomeByAccountIdAndKind(account.id, "balance")
+            .executeAsOne()
+        val transactionOutcome = db.syncOutcomesQueries
+            .selectLatestOutcomeByAccountIdAndKind(account.id, "transaction")
+            .executeAsOne()
+        assertEquals("success", balanceOutcome.status)
+        assertEquals("error", transactionOutcome.status)
+        assertEquals("transient", transactionOutcome.error_bin)
+    }
+
+    @Test
+    fun `transaction ASPSP_RATE_LIMIT_EXCEEDED records the run rate_limited and arms the skip`() {
+        val db = freshDb()
+        val store = it.kapfer.bankteller.onboarding.EbSessionStore(db)
+        val sessionRow = seedSession(db, store, "s1", it.kapfer.bankteller.onboarding.EbSessionStore.MergedAccount("DE1", "u1", "EUR", "Giro"))
+        val client = FakeClient().apply {
+            balanceResults["u1"] = FakeBalanceOutcome.Ok(listOf(balanceEntry()))
+            transactionResults["u1"] = FakeTransactionOutcome.Error(400, "Rate limit exceeded at ASPSP", RATE_LIMIT_ERROR_CODE)
+        }
+        val engine = BalanceSyncEngine(db) { client }
+
+        engine.triggerUserRun(PsuHeaders("1.2.3.4", "UA"), "manual", nowMillis = 1_000_000L)
+        waitUntil { !engine.isSyncInProgress() }
+
+        val log = db.balancesQueries.selectLatestSyncLogBySessionId(sessionRow).executeAsOne()
+        assertEquals("rate_limited", log.status)
+        assertEquals(RATE_LIMIT_ERROR_CODE, log.error_code)
+        assertEquals(1L, db.ebSessionsQueries.selectSessionById(sessionRow).executeAsOne().rate_limit_skip)
+
+        // The armed skip bars the next manual run from every EB call.
+        client.sessionCalls.clear()
+        client.transactionCalls.clear()
+        engine.triggerUserRun(PsuHeaders("1.2.3.4", "UA"), "manual", nowMillis = 1_130_000L)
+        waitUntil { !engine.isSyncInProgress() }
+        assertTrue(client.sessionCalls.isEmpty(), "the armed skip must bar the session's getSession")
+        assertTrue(client.transactionCalls.isEmpty(), "the armed skip must bar the transaction fetch")
+        assertEquals(1L, db.balancesQueries.countSyncLogsBySessionId(sessionRow).executeAsOne())
+    }
+
+    @Test
+    fun `account removed during its transaction fetch writes no transactions and does not fail the run`() {
+        val db = freshDb()
+        val store = it.kapfer.bankteller.onboarding.EbSessionStore(db)
+        val sessionRow = seedSession(db, store, "s1", it.kapfer.bankteller.onboarding.EbSessionStore.MergedAccount("DE1", "u1", "EUR", "Giro"))
+        val account = db.ebSessionsQueries.selectAccountsBySessionIds(listOf(sessionRow)).executeAsOne()
+
+        val entered = CountDownLatch(1)
+        val transactionGate = CountDownLatch(1)
+        val client = FakeClient(transactionGate = transactionGate, enteredTransactionFetch = entered).apply {
+            transactionResults["u1"] = FakeTransactionOutcome.Ok(listOf(bookedTx("r1", "2026-09-15")))
+        }
+        val engine = BalanceSyncEngine(db) { client }
+        engine.triggerUserRun(PsuHeaders("1.2.3.4", "UA"), "manual")
+
+        check(entered.await(5, TimeUnit.SECONDS)) { "run must reach the gated transaction fetch" }
+        // The account vanishes while its transaction fetch is in flight.
+        db.ebSessionsQueries.deleteAccountsByIds(listOf(account.id))
+        assertNull(db.ebSessionsQueries.selectAccountById(account.id).executeAsOneOrNull())
+
+        transactionGate.countDown()
+        waitUntil { !engine.isSyncInProgress() }
+
+        // The fetch itself completed, but the buffered result was not applied
+        // (guarded no-op): no transaction rows, no dangling outcome, and the
+        // run header still lands — the removal never crashes the run.
+        assertEquals(1, client.transactionCalls.size)
+        assertEquals(0L, db.transactionsQueries.countTransactionsByAccountId(account.id).executeAsOne())
+        assertEquals(1L, db.balancesQueries.countSyncLogsBySessionId(sessionRow).executeAsOne())
+    }
+
+    @Test
+    fun `initial import retry naming only transaction fetches no balances and uses the full-history strategy`() {
+        val db = freshDb()
+        val store = it.kapfer.bankteller.onboarding.EbSessionStore(db)
+        val sessionRow = seedSession(db, store, "s1", it.kapfer.bankteller.onboarding.EbSessionStore.MergedAccount("DE1", "u1", "EUR", "Giro"))
+        val account = db.ebSessionsQueries.selectAccountsBySessionIds(listOf(sessionRow)).executeAsOne()
+        val psu = PsuHeaders("1.2.3.4", "UA")
+        val client = FakeClient().apply {
+            transactionResults["u1"] = FakeTransactionOutcome.Ok(listOf(bookedTx("r1", "2026-09-15")))
+        }
+        val engine = BalanceSyncEngine(db) { client }
+
+        val result = engine.triggerInitialImport(psu, parts = setOf(ImportPart.TRANSACTION))
+        assertFalse(result.coalesced)
+        waitUntil { !engine.isSyncInProgress() }
+
+        assertTrue(client.balanceCalls.isEmpty(), "a transaction-only retry must not re-run balances")
+        val call = client.transactionCalls.single()
+        assertNull(call.dateFrom, "the initial import's full-history carve-out sends no date_from")
+        assertEquals("longest", call.strategy)
+        assertEquals(psu, call.psuHeaders)
+
+        val log = db.balancesQueries.selectLatestSyncLogBySessionId(sessionRow).executeAsOne()
+        assertEquals("initial", log.sync_type)
+        assertEquals("success", log.status)
+        assertNull(
+            db.syncOutcomesQueries.selectLatestOutcomeByAccountIdAndKind(account.id, "balance").executeAsOneOrNull(),
+            "the skipped part records no outcome row",
+        )
+        assertEquals(
+            "success",
+            db.syncOutcomesQueries.selectLatestOutcomeByAccountIdAndKind(account.id, "transaction").executeAsOne().status,
+        )
+    }
+
+    @Test
+    fun `initial import retry naming only balance fetches no transactions`() {
+        val db = freshDb()
+        val store = it.kapfer.bankteller.onboarding.EbSessionStore(db)
+        val sessionRow = seedSession(db, store, "s1", it.kapfer.bankteller.onboarding.EbSessionStore.MergedAccount("DE1", "u1", "EUR", "Giro"))
+        val account = db.ebSessionsQueries.selectAccountsBySessionIds(listOf(sessionRow)).executeAsOne()
+        val client = FakeClient().apply {
+            balanceResults["u1"] = FakeBalanceOutcome.Ok(listOf(balanceEntry()))
+        }
+        val engine = BalanceSyncEngine(db) { client }
+
+        engine.triggerInitialImport(PsuHeaders("1.2.3.4", "UA"), parts = setOf(ImportPart.BALANCE))
+        waitUntil { !engine.isSyncInProgress() }
+
+        assertEquals(listOf("u1"), client.balanceCalls.map { it.first })
+        assertTrue(client.transactionCalls.isEmpty(), "a balance-only retry must not re-run the transaction hoover")
+        assertNull(
+            db.syncOutcomesQueries.selectLatestOutcomeByAccountIdAndKind(account.id, "transaction").executeAsOneOrNull(),
+            "the skipped part records no outcome row",
+        )
+        assertEquals(
+            "success",
+            db.syncOutcomesQueries.selectLatestOutcomeByAccountIdAndKind(account.id, "balance").executeAsOne().status,
+        )
+        val log = db.balancesQueries.selectLatestSyncLogBySessionId(sessionRow).executeAsOne()
+        assertEquals("success", log.status)
+    }
+
+    @Test
+    fun `ImportPart wire parsing accepts the retry vocabulary and rejects unknown names`() {
+        // Engine-owned half of the retry request's part parsing: the route
+        // helper (`parseImportParts`, SyncRoutes.kt) owns the blank-body and
+        // 400 decisions and is outside this test's file scope.
+        assertEquals(ImportPart.BALANCE, ImportPart.fromWire("balance"))
+        assertEquals(ImportPart.TRANSACTION, ImportPart.fromWire("  Transaction "))
+        assertNull(ImportPart.fromWire("transactions"))
+        assertNull(ImportPart.fromWire(""))
     }
 
     // =====================================================================

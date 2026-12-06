@@ -75,9 +75,9 @@ object DatabaseFactory {
         //      of its columns) fails loudly on the duplicate column (accepted
         //      pre-release ruling).
         //   2. user_version = 0 with a full schema → the ladder's top rung
-        //      (all migration-4 and migration-5 artifacts present) resolves to
-        //      latest and no migration runs; anything less resolves to a prior
-        //      version.
+        //      (all migration-4 through migration-8 artifacts present) resolves
+        //      to latest and no migration runs; anything less resolves to a
+        //      prior version.
         //   3. user_version == Schema.version (the DB claims to be current) but
         //      missing schema objects → the ladder never runs
         //      (user_version != 0) and no migration can repair it (nothing is
@@ -132,10 +132,17 @@ object DatabaseFactory {
             //
             // Since migration 4 (bic + in_consent + identification_hash
             // columns), migration 5 (sync_outcomes table + rate_limit_skip
-            // column) and migration 6 (sessions/flow_records/eb_application
-            // tables) the FULL schema can no longer be distinguished by table
-            // presence alone — a database carrying all the legacy tables may
-            // still be at a PRIOR version. The ladder therefore ALSO checks the
+            // column), migration 6 (sessions/flow_records/eb_application
+            // tables) and migration 7 (transactions table + sync_outcomes.kind
+            // discriminator + accounts.transaction_watermark column) and
+            // migration 8 (transactions identity / pending-overlay columns) the
+            // FULL schema can no longer be distinguished by table presence
+            // alone — and since task 2.6 the migration-7 transactions table is
+            // BORN with the record-everything capture columns (design D9,
+            // amended in place), so the top rung requires those columns too.
+            //
+            // a database carrying all the legacy tables may still be at a
+            // PRIOR version. The ladder therefore ALSO checks the
             // migration-added columns/table: only a database with ALL of them
             // present resolves to the latest version; every prior state
             // resolves to its version so the pending migration applies (never
@@ -166,37 +173,105 @@ object DatabaseFactory {
             val hasSessions = tableExists("sessions")
             val hasFlowRecords = tableExists("flow_records")
             val hasEbApplication = tableExists("eb_application")
+            // Migration 7 (transaction-sync) adds the transactions table, the
+            // sync_outcomes.kind discriminator and the
+            // accounts.transaction_watermark column. The table is born WITH its
+            // record-everything capture columns (design D9, task 2.6 — amended
+            // into 7.sqm in place while the change is un-archived and the schema
+            // pre-production). Both rungs that require the table therefore
+            // require the capture columns too: a database carrying the table
+            // but MISSING any capture column is the intermediate, un-amended
+            // pre-release state, resolves to the PRIOR version, and re-runs
+            // migration 7 wholesale — failing loudly on the already-applied
+            // ALTERs (accepted pre-release ruling, same as every partial
+            // migration state: no shipped database exists at such a state; dev
+            // databases are recreated, never silently migrated). columnExists
+            // on a missing table is false, so a database without the table is
+            // caught by the same checks.
+            val hasTransactions = tableExists("transactions")
+            val hasOutcomeKind = columnExists("sync_outcomes", "kind")
+            val hasTransactionWatermark = columnExists("accounts", "transaction_watermark")
+            val hasMerchantCategoryCode = columnExists("transactions", "merchant_category_code")
+            val hasReferenceNumber = columnExists("transactions", "reference_number")
+            val hasReferenceNumberSchema = columnExists("transactions", "reference_number_schema")
+            val hasExchangeRate = columnExists("transactions", "exchange_rate")
+            val hasTransactionNote = columnExists("transactions", "note")
+            val hasCreditorOtherIdentification = columnExists("transactions", "creditor_other_identification")
+            val hasCreditorOtherScheme = columnExists("transactions", "creditor_other_scheme")
+            val hasDebtorOtherIdentification = columnExists("transactions", "debtor_other_identification")
+            val hasDebtorOtherScheme = columnExists("transactions", "debtor_other_scheme")
+            val hasCaptureColumns = hasMerchantCategoryCode && hasReferenceNumber &&
+                hasReferenceNumberSchema && hasExchangeRate && hasTransactionNote &&
+                hasCreditorOtherIdentification && hasCreditorOtherScheme &&
+                hasDebtorOtherIdentification && hasDebtorOtherScheme
+            // Migration 8 (transaction-sync tasks 2.2/2.3) adds the booked
+            // identity and pending-overlay/promotion columns to transactions.
+            // The top rung requires ALL FOUR, so a v8 database (migration 7
+            // applied, migration 8 not) resolves to the prior version and
+            // migration 8 applies. columnExists on a missing table is false.
+            val hasContentHash = columnExists("transactions", "content_hash")
+            val hasPendingAbsenceStreak = columnExists("transactions", "pending_absence_streak")
+            val hasPromotedFromStatus = columnExists("transactions", "promoted_from_status")
+            val hasPromotedPreviousAmount = columnExists("transactions", "promoted_previous_amount")
+            val hasMigration8Columns = hasContentHash && hasPendingAbsenceStreak &&
+                hasPromotedFromStatus && hasPromotedPreviousAmount
             currentVersion = when {
-                // Full current schema INCLUDING migration 6's three tables →
-                // latest.
+                // Full current schema INCLUDING migration 8's four identity /
+                // pending-overlay columns and migration 7's capture columns
+                // (the amended-in-place transactions DDL) → latest.
+                hasEbSessions && hasAccounts && hasBalances && hasSyncLog &&
+                    hasBic && hasInConsent && hasIdentificationHash &&
+                    hasSyncOutcomes && hasRateLimitSkip &&
+                    hasSessions && hasFlowRecords && hasEbApplication &&
+                    hasTransactions && hasOutcomeKind && hasTransactionWatermark &&
+                    hasCaptureColumns && hasMigration8Columns ->
+                    BankTellerDatabase.Schema.version
+                // Migration-7 artifacts present (including the capture
+                // columns), migration 8's columns absent: the database
+                // predates migration 8 — infer the PRIOR version so migration
+                // 8 applies.
+                hasEbSessions && hasAccounts && hasBalances && hasSyncLog &&
+                    hasBic && hasInConsent && hasIdentificationHash &&
+                    hasSyncOutcomes && hasRateLimitSkip &&
+                    hasSessions && hasFlowRecords && hasEbApplication &&
+                    hasTransactions && hasOutcomeKind && hasTransactionWatermark &&
+                    hasCaptureColumns ->
+                    BankTellerDatabase.Schema.version - 1
+                // Migration-6 artifacts present, migration 7's artifacts
+                // absent (the transactions table / its capture columns,
+                // sync_outcomes.kind, or the watermark — a partial migration-7
+                // state is treated as prior here, never as latest, so the
+                // amended migration re-runs wholesale and fails loudly on the
+                // already-applied ALTERs): infer the PRIOR version so migration
+                // 7 applies.
                 hasEbSessions && hasAccounts && hasBalances && hasSyncLog &&
                     hasBic && hasInConsent && hasIdentificationHash &&
                     hasSyncOutcomes && hasRateLimitSkip &&
                     hasSessions && hasFlowRecords && hasEbApplication ->
-                    BankTellerDatabase.Schema.version
+                    BankTellerDatabase.Schema.version - 2
                 // Migration-5 artifacts present, migration 6's tables absent:
                 // the database predates migration 6 — infer the PRIOR version
                 // so migration 6 applies.
                 hasEbSessions && hasAccounts && hasBalances && hasSyncLog &&
                     hasBic && hasInConsent && hasIdentificationHash &&
                     hasSyncOutcomes && hasRateLimitSkip ->
-                    BankTellerDatabase.Schema.version - 1
+                    BankTellerDatabase.Schema.version - 3
                 // All four tables + the migration-4 columns, but WITHOUT the
                 // migration-5 artifacts: the database predates migration 5 —
                 // infer the PRIOR version so migration 5 applies.
                 hasEbSessions && hasAccounts && hasBalances && hasSyncLog &&
                     hasBic && hasInConsent && hasIdentificationHash ->
-                    BankTellerDatabase.Schema.version - 2
+                    BankTellerDatabase.Schema.version - 4
                 // All four tables but WITHOUT the migration-4 columns: the
                 // database predates migration 4 — infer the PRIOR version so
                 // migration 4 (the ALTERs) applies.
                 hasEbSessions && hasAccounts && hasBalances && hasSyncLog ->
-                    BankTellerDatabase.Schema.version - 3
+                    BankTellerDatabase.Schema.version - 5
                 // eb_sessions + accounts but no balances/sync_log: the database
                 // predates migration 3 — infer the PRIOR version so the pending
                 // migration applies (not "assume latest").
-                hasEbSessions && hasAccounts -> BankTellerDatabase.Schema.version - 4
-                hasSystemConfig -> BankTellerDatabase.Schema.version - 5
+                hasEbSessions && hasAccounts -> BankTellerDatabase.Schema.version - 6
+                hasSystemConfig -> BankTellerDatabase.Schema.version - 7
                 else -> 0
             }
         }
@@ -210,9 +285,12 @@ object DatabaseFactory {
         // Schema.version claims to be current. If it is missing any of the
         // current schema's distinguishing objects — migration-4 columns,
         // migration 5's sync_outcomes table or rate_limit_skip column,
-        // migration 6's sessions/flow_records/eb_application tables — it is
-        // an intermediate pre-release state (e.g. the previous draft of
-        // migration 4/5/6) — the version-inference ladder only runs for
+        // migration 6's sessions/flow_records/eb_application tables, migration
+        // 7's transactions table / capture columns / sync_outcomes.kind /
+        // account watermark, migration 8's transactions identity /
+        // pending-overlay columns — it
+        // is an intermediate pre-release state (e.g. the previous draft of
+        // migration 4/5/6/7/8) — the version-inference ladder only runs for
         // user_version = 0, so no migration will ever repair it, and without
         // this check it would fail DEFERRED with a raw SQLite "no such
         // column/table" inside the first sync or merge. Exit loudly and point
@@ -227,6 +305,22 @@ object DatabaseFactory {
                 "sessions".takeUnless { tableExists("sessions") },
                 "flow_records".takeUnless { tableExists("flow_records") },
                 "eb_application".takeUnless { tableExists("eb_application") },
+                "transactions".takeUnless { tableExists("transactions") },
+                "sync_outcomes.kind".takeUnless { columnExists("sync_outcomes", "kind") },
+                "accounts.transaction_watermark".takeUnless { columnExists("accounts", "transaction_watermark") },
+                "transactions.content_hash".takeUnless { columnExists("transactions", "content_hash") },
+                "transactions.pending_absence_streak".takeUnless { columnExists("transactions", "pending_absence_streak") },
+                "transactions.promoted_from_status".takeUnless { columnExists("transactions", "promoted_from_status") },
+                "transactions.promoted_previous_amount".takeUnless { columnExists("transactions", "promoted_previous_amount") },
+                "transactions.merchant_category_code".takeUnless { columnExists("transactions", "merchant_category_code") },
+                "transactions.reference_number".takeUnless { columnExists("transactions", "reference_number") },
+                "transactions.reference_number_schema".takeUnless { columnExists("transactions", "reference_number_schema") },
+                "transactions.exchange_rate".takeUnless { columnExists("transactions", "exchange_rate") },
+                "transactions.note".takeUnless { columnExists("transactions", "note") },
+                "transactions.creditor_other_identification".takeUnless { columnExists("transactions", "creditor_other_identification") },
+                "transactions.creditor_other_scheme".takeUnless { columnExists("transactions", "creditor_other_scheme") },
+                "transactions.debtor_other_identification".takeUnless { columnExists("transactions", "debtor_other_identification") },
+                "transactions.debtor_other_scheme".takeUnless { columnExists("transactions", "debtor_other_scheme") },
             )
             if (missingObjects.isNotEmpty()) {
                 throw IllegalStateException(

@@ -3,6 +3,7 @@ package it.kapfer.bankteller
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -117,6 +118,141 @@ class ApiClientParsingTest {
     // ---------------------------------------------------------------
     // parseAccountsData — consent_broken (task 8.9)
     // ---------------------------------------------------------------
+
+    @Test
+    fun parseTransactionsResponse_liveEnvelopeWithNestedRemittanceArraysParsesFully() {
+        // The 9.x manual-verification regression: the transactions
+        // envelope carries nested arrays (each row's remittance_information)
+        // inside the top-level `transactions` array, plus the trailing
+        // filter/future_zone objects. The depth-aware array bound must
+        // collect all 50 rows and the scalar extracts must read the
+        // ENVELOPE's fields, not the first row's (total_count follows the
+        // transactions array in the document).
+        val json = """
+            {"transactions":[
+              {"id":321,"account_id":21,"account_name":"Nombre","bank_name":"Banco de Sabadell","status":"PDNG","amount":"-5.00","currency":"EUR","credit_debit_indicator":"DBIT","booking_date":"2026-09-15","remittance_information":["COMISIONES/DB/BSABESBB/TXT/"],"is_local_copy":false},
+              {"id":318,"account_id":21,"account_name":"Nombre","bank_name":"Banco de Sabadell","status":"BOOK","amount":"-11.00","currency":"EUR","credit_debit_indicator":"DBIT","booking_date":"2026-09-15","remittance_information":["COMISIONES/DB/BSABESBB/TXT/"]}
+            ],"next_cursor":"Y3Vyc29y","total_count":1068,"filters":{},"future_zone":{"dated":[],"undated":[]}}
+        """.trimIndent()
+        val res = api.parseTransactionsResponse(json)
+        assertNotNull(res)
+        assertEquals(2, res!!.transactions.size, "nested remittance arrays must not end the array scan early")
+        assertEquals(1068L, res.totalCount, "the envelope's total_count must parse (it follows the array)")
+        assertEquals("Y3Vyc29y", res.nextCursor)
+        assertEquals("COMISIONES/DB/BSABESBB/TXT/", res.transactions.first().remittanceInformation.first())
+        assertEquals("PDNG", res.transactions.first().status)
+        assertFalse(res.transactions.first().isLocalCopy)
+    }
+
+    @Test
+    fun parseTransactionsResponse_nullCursorAndEmptyZoneParse() {
+        // The last window's envelope: null cursor, empty future zone.
+        val json = """
+            {"transactions":[],"next_cursor":null,"total_count":0,"filters":{},"future_zone":{"dated":[],"undated":[]}}
+        """.trimIndent()
+        val res = api.parseTransactionsResponse(json)
+        assertNotNull(res)
+        assertTrue(res!!.transactions.isEmpty())
+        assertNull(res.nextCursor)
+        assertEquals(0L, res.totalCount)
+    }
+
+    @Test
+    fun parseTransactionsResponse_promotionDetailObjectParses_notBoolean() {
+        // Task 4.3 (review B1): the server ships the promotion DETAIL OBJECT
+        // `{"from_status": ..., "previous_amount": ...}` — the earlier
+        // boolean reader returned null against the object form, so the
+        // marker never reached the UI. The object must parse into
+        // TransactionPromotion; never-promoted rows carry no `promoted` key.
+        val json = """
+            {"transactions":[
+              {"id":321,"account_id":21,"account_name":"Nombre","bank_name":"Bank","status":"BOOK","amount":"-8.00","currency":"EUR","credit_debit_indicator":"DBIT","booking_date":"2026-11-11","is_local_copy":false,
+               "promoted":{"from_status":"PDNG","previous_amount":"-9.99"}},
+              {"id":322,"account_id":21,"account_name":"Nombre","bank_name":"Bank","status":"BOOK","amount":"-7.50","currency":"EUR","credit_debit_indicator":"DBIT","booking_date":"2026-11-11","is_local_copy":false,
+               "promoted":{"from_status":"PDNG"}}
+            ],"next_cursor":null,"total_count":2,"filters":{},"future_zone":{"dated":[],"undated":[]}}
+        """.trimIndent()
+        val res = api.parseTransactionsResponse(json)
+        assertNotNull(res)
+        val promoted = res!!.transactions.first().promotion
+        assertNotNull(promoted, "the promoted object must parse, not read as an absent boolean")
+        assertEquals("PDNG", promoted.fromStatus)
+        assertEquals("-9.99", promoted.previousAmount, "previous_amount present when the booked amount differed")
+        // Same-amount promotion: from_status present, previous_amount absent.
+        val sameAmount = res.transactions[1].promotion
+        assertNotNull(sameAmount)
+        assertEquals("PDNG", sameAmount.fromStatus)
+        assertNull(sameAmount.previousAmount)
+    }
+
+    @Test
+    fun parseTransactionsResponse_neverPromotedRowHasNullPromotion() {
+        // A row without the promoted key parses with a null promotion —
+        // the marker is a permanent row fact only promoted rows carry.
+        val json = """
+            {"transactions":[
+              {"id":318,"account_id":21,"account_name":"Nombre","bank_name":"Bank","status":"BOOK","amount":"-11.00","currency":"EUR","credit_debit_indicator":"DBIT","booking_date":"2026-09-15","remittance_information":["X/"],"is_local_copy":false}
+            ],"next_cursor":null,"total_count":1,"filters":{},"future_zone":{"dated":[],"undated":[]}}
+        """.trimIndent()
+        val res = api.parseTransactionsResponse(json)
+        assertNotNull(res)
+        assertNull(res!!.transactions.single().promotion)
+    }
+
+    @Test
+    fun parseAccountsData_emptyBanksArrayNeverFabricatesABankFromFollowupObjects() {
+        // The ghost-card regression (transaction-sync 7.1 finding): the
+        // accounts response carries `initial_import` AFTER `banks`, and
+        // its value is an OBJECT. An unbounded array scan collected that
+        // object as a bank when `banks` was empty — a nameless card with
+        // "Consent active · Never synced · No accounts shared" rendered
+        // with zero banks in the database. The array scan must stop at the
+        // banks array's own closing bracket.
+        val json = """
+            {"banks":[],"sync_in_progress":false,"initial_import":{"balance":{"status":"pending"},"transaction":{"status":"pending"}},"missing_accounts":null,"bank_name":null}
+        """.trimIndent()
+        val data = api.parseAccountsData(json)
+        assertNotNull(data)
+        assertTrue(data!!.banks.isEmpty(), "an empty banks array must parse to zero banks — never a bank fabricated from initial_import")
+        assertNotNull(data.initialImport)
+        assertEquals("pending", data.initialImport!!.balance.status)
+    }
+
+    @Test
+    fun parseAccountsData_realBanksArrayParsesDespiteNestedAccountsArrays() {
+        // The inverse regression (the over-correction): bounding the array
+        // scan at the FIRST `]` cut it inside the first bank's nested
+        // `accounts` array — a freshly connected bank parsed as ZERO banks
+        // while the server payload carried it (dashboard AND settings both
+        // rendered empty with a live connection). The bound is the
+        // depth-zero matching bracket: nested arrays must not end the scan.
+        val json = """
+            {"banks":[
+              {"bank_name":"Demo Bank","bank_country":"DE","sync_state":"fresh",
+               "valid_until":null,"consent_broken":false,
+               "accounts":[
+                 {"id":1,"name":"Giro","iban":"DE89370400440532013000","currency":"EUR",
+                  "balance_amount":"100.00","balance_currency":"EUR","in_consent":1},
+                 {"id":2,"name":"Spar","iban":"DE89370400440532019999","currency":"EUR",
+                  "balance_amount":"50.00","balance_currency":"EUR","in_consent":1}
+               ]},
+              {"bank_name":"Second Bank","bank_country":"FI","sync_state":"fresh",
+               "accounts":[]}
+            ],"sync_in_progress":false,
+            "initial_import":{"balance":{"status":"success"},"transaction":{"status":"success"}},
+            "missing_accounts":null,"bank_name":null}
+        """.trimIndent()
+        val data = api.parseAccountsData(json)
+        assertNotNull(data)
+        assertEquals(2, data!!.banks.size, "the depth-zero bound must survive nested accounts arrays")
+        val first = data.banks[0]
+        assertEquals("Demo Bank", first.bankName)
+        assertEquals(2, first.accounts.size)
+        assertEquals("Giro", first.accounts[0].name)
+        assertEquals("Second Bank", data.banks[1].bankName)
+        assertTrue(data.banks[1].accounts.isEmpty())
+        assertEquals("success", data.initialImport?.balance?.status)
+    }
 
     @Test
     fun parseAccountsData_parsesConsentBrokenTrue() {
@@ -395,4 +531,63 @@ class ApiClientParsingTest {
     }
 
     private fun data(json: String): AccountsData = api.parseAccountsData(json)!!
+
+    // ---------------------------------------------------------------
+    // buildTransactionsQuery — the account filter's wire contract
+    // (task 9.13, user ruling: an explicitly empty selection is a valid
+    // filter matching no rows, never reinterpreted as "all")
+    // ---------------------------------------------------------------
+
+    @Test
+    fun buildTransactionsQuery_nullAccountsOmitsTheParameter() {
+        val q = api.buildTransactionsQuery(
+            accountIds = null, dateFrom = null, dateTo = null,
+            status = null, search = null, cursor = null, zone = null,
+        )
+        assertEquals("", q)
+    }
+
+    @Test
+    fun buildTransactionsQuery_emptySelectionEmitsPresentButEmptyParameter() {
+        val q = api.buildTransactionsQuery(
+            accountIds = emptyList(), dateFrom = null, dateTo = null,
+            status = null, search = null, cursor = null, zone = null,
+        )
+        assertEquals("?account_id=", q, "present-but-empty — distinct from the parameter's absence")
+    }
+
+    @Test
+    fun buildTransactionsQuery_selectedIdsRepeatTheParameter() {
+        val q = api.buildTransactionsQuery(
+            accountIds = listOf(1L, 2L), dateFrom = null, dateTo = null,
+            status = null, search = null, cursor = null, zone = null,
+        )
+        assertEquals("?account_id=1&account_id=2", q)
+    }
+
+    @Test
+    fun buildTransactionsQuery_allFiltersCombineInDeterministicOrder() {
+        val q = api.buildTransactionsQuery(
+            accountIds = listOf(7L),
+            dateFrom = "2026-11-01",
+            dateTo = "2026-11-27",
+            status = "PDNG",
+            search = "miete",
+            cursor = "Y3Vyc29y",
+            zone = "upcoming",
+        )
+        assertEquals(
+            "?account_id=7&date_from=2026-11-01&date_to=2026-11-27&status=PDNG&search=miete&cursor=Y3Vyc29y&zone=upcoming",
+            q,
+        )
+    }
+
+    @Test
+    fun buildTransactionsQuery_statusAllOmitsTheParameter() {
+        val q = api.buildTransactionsQuery(
+            accountIds = null, dateFrom = null, dateTo = null,
+            status = "all", search = null, cursor = null, zone = null,
+        )
+        assertEquals("", q, "\"all\" is the default — no parameter")
+    }
 }

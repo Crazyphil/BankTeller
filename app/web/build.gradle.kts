@@ -138,6 +138,41 @@ tasks.named("jvmTest", Test::class) {
         // CONTRACT, not bridge behavior; bridge internals are upstream
         // code verified by the live spike, task 1.2's probe).
         includeTestsMatching("it.kapfer.bankteller.SemanticsContractTest")
+        // The hand-rolled JSON parser's structural-contract tests
+        // (transaction-sync 7.1/8.1 findings): the extractJsonArray
+        // bounds are pure string logic with zero browser/ViewModel
+        // dependencies — exactly the hermeticity bar of the trio. The
+        // ghost-card and the over-correction regressions both slipped
+        // through a browser-only run; the parser must be pinned where
+        // `./gradlew :app:web:jvmTest` actually executes it.
+        includeTestsMatching("it.kapfer.bankteller.ApiClientParsingTest")
+        // The scrollbar's structural-contract tests (9.3 re-test finding):
+        // pure math + the LazyListLayoutInfo adapter over hermetic fakes —
+        // zero browser/ViewModel dependencies, the same hermeticity bar.
+        // The sticky-header defect slipped through because the adapter's
+        // tests only ran in the (slower, less-run) browser suite.
+        includeTestsMatching("it.kapfer.bankteller.ui.components.LedgerScrollbarTest")
+        // The tail-clearance arithmetic (transaction-sync 9.10): pure
+        // viewport/group/stamp math with zero browser or ViewModel
+        // dependencies — exactly the hermeticity bar of the trio.
+        includeTestsMatching("it.kapfer.bankteller.TransactionsTailClearanceTest")
+        // The per-date local-copy projection (4th-round review defect 10.6)
+        // and the custom-range seed mapping (9.16): pure arithmetic over plain
+        // models, zero browser/ViewModel dependencies — the same hermeticity
+        // bar. The tooltip-on-every-header defect slipped past the browser
+        // suite; pin it where `:app:web:jvmTest` actually runs it.
+        includeTestsMatching("it.kapfer.bankteller.TransactionsLocalCopyProjectionTest")
+        // The login fields' browser autocomplete tokens (fourth-round review:
+        // login fields must not behave as free text). Pure string mapping with
+        // zero browser/ViewModel dependencies — the same hermeticity bar.
+        includeTestsMatching("it.kapfer.bankteller.LoginFieldHintsTest")
+        // The composed timeline's gating rules (review defects 9.14 and 9.16):
+        // the divider/Today-pill existence gate over a settled-less future zone
+        // and the custom-range dialog's pre-seed rule — pure arithmetic over
+        // plain inputs, zero browser/ViewModel dependencies, the same
+        // hermeticity bar. The 9.14 divider defect shipped past a browser-only
+        // run; pin it where `:app:web:jvmTest` actually executes it.
+        includeTestsMatching("it.kapfer.bankteller.TimelineCompositionTest")
     }
 }
 

@@ -1,0 +1,42 @@
+-- Migration 8 -> 9: booked identity + pending-overlay/promotion state
+-- (transaction-sync tasks 2.2/2.3; design D3/D4; spec: database —
+-- transaction identity and deduplication, transactions tables).
+--
+-- One additive migration, no existing data touched:
+--   * `transactions.content_hash` — content-hash fallback identity for booked
+--     rows whose `entry_reference` is NULL or duplicated (normalized signed
+--     amount, currency, direction indicator, booking date, counterparty name
+--     and remittance hash; the booking date inside the hash is the window
+--     anchor). NULL for legacy rows (they fall back to entry_reference
+--     matching and are content-hashed on their next fetch).
+--   * `transactions.pending_absence_streak` — consecutive successful-fetch
+--     absences for a pending row. NOT NULL DEFAULT 0 so every existing row
+--     (booked or pending) starts with a clean counter; only PDNG rows are ever
+--     incremented by the reconcile path.
+--   * `transactions.promoted_from_status` — the pre-promotion status ('PDNG')
+--     when a booked arrival replaced the matching pending row (promotion
+--     marker).
+--   * `transactions.promoted_previous_amount` — the pending row's amount before
+--     promotion, recorded only when the booked amount differed.
+--   * an index on (account_id, content_hash) for the fallback lookup.
+--
+-- Idempotency/version notes: SQLite's ALTER TABLE ADD COLUMN has no
+-- IF NOT EXISTS; this migration only runs when user_version < Schema.version,
+-- and the DatabaseFactory inference ladder only classifies a database as
+-- being AT or AFTER this version when ALL FOUR new columns are present (see
+-- DatabaseFactory.kt) — so the ALTERs never re-run on an already-migrated
+-- database. Re-running is also prevented at the version-stamp level for
+-- stamp-at-prior-version databases.
+--
+-- Two-source rule: keep the transactions DDL in Transactions.sq in sync with
+-- the appends below (fresh databases get the columns via Schema.create()).
+
+ALTER TABLE transactions ADD COLUMN content_hash TEXT;
+
+ALTER TABLE transactions ADD COLUMN pending_absence_streak INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE transactions ADD COLUMN promoted_from_status TEXT;
+
+ALTER TABLE transactions ADD COLUMN promoted_previous_amount TEXT;
+
+CREATE INDEX IF NOT EXISTS transactions_content_hash_idx ON transactions(account_id, content_hash);

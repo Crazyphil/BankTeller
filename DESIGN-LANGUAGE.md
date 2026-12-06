@@ -20,7 +20,7 @@
 - **Define only what is used.** No speculative components, icons, or patterns. This document inventories what exists and what the design language requires. The "Not Yet Defined" list tracks acknowledged gaps.
 - **Explanations adjacent to decisions.** No wall-of-text step intros. Context appears next to the control it explains.
 - **Semantic color is reserved.** Colors carry meaning, never decoration. See §3.
-- **English only.** All copy and all number/formatting conventions follow English (UK) for now (€ 1,234.56 — comma thousands separator, period decimal). Mono figures are right-aligned and tabular in lists. Correct, beautiful representation of numbers and graphs is a deliberate quality bar. Number/date formats will localize together with language when i18n is added later.
+- **Copy is English; regional data is locale-formatted.** All app-authored copy follows English (UK) for now, and user-facing vocabulary never leaks provider API terms (ruling: "Payment reference" over "remittance", "Sender"/"Receiver" over "counterparty"). Regional data — dates, times, and monetary NUMBERS — renders in the user's locale format (`navigator.language`; a German-locale user sees "15. September 2026" and "1.234,56 EUR"), always with the ISO currency-code suffix (locale currency symbols remain rejected — unambiguous in multi-currency lists). Mono figures are right-aligned and tabular in lists. Correct, beautiful representation of numbers and graphs is a deliberate quality bar. Internal storage/comparison stays on raw ISO strings; only display formatting localizes. Component-built-in copy (M3 pickers' titles/labels) localizes with the browser locale — the accepted first localized UI copy. Full language localization (i18n) remains future work; number/date formats have localized ahead of it (user ruling, change `transaction-sync`).
 - **WCAG 2.2 AA is the declared conformance target.** Every criterion covered by a conformance claim carries exactly one recorded verdict — *conforms*, *exempted* (with reasoning, e.g. §6.1.1's WCAG 2.5.8 inline-link/spacing arguments), or *inapplicable* (with evidence, e.g. canvas-architecture limits) — recorded in the design record of the change that established them and kept current (the `accessibility` capability's verdict policy). "Practical" conformance means no excessive effort fighting the technical base; an unrecorded criterion is not a verdict.
 
 ---
@@ -90,7 +90,7 @@ Three font families, each with a distinct role. All served as **variable fonts i
 
 **Font loading**: Use `preloadFont()` (experimental, CMP 1.8.0+) to avoid FOUT on initial render. Add `<link rel="preload">` tags in `index.html` for critical fonts.
 
-**Financial figures**: Always mono, tabular figures (`fontFeatureSettings = "tnum"`), right-aligned in lists. English (UK) number formatting: `€1,234.56` (comma as thousands separator, period as decimal). Formats localize with language when i18n arrives.
+**Financial figures**: Always mono, tabular figures (`fontFeatureSettings = "tnum"`), right-aligned in lists. Monetary numbers render in the user's locale format with the ISO currency code suffix (`1.234,56 EUR` for a German-locale user, `1,234.56 EUR` for English-UK) — locale currency symbols remain rejected. Internal values stay raw; only display formatting localizes (§1's regional-data guardrail).
 
 ### 2.3 Spacing
 
@@ -402,6 +402,110 @@ The dashboard's account ledger renders one card per account (not grouped per ban
 
 **Deliberate hierarchy divergence**: the bank connections card (§6.1.8) stays bank-name-first — connection governance is bank-centric; the account ledger is account-centric. The two surfaces' headers intentionally differ, reflecting their mental models. The wizard's bank-selection list is likewise unaffected (bank-first — the institution is the subject being selected).
 
+### 6.1.10 Transaction Debit Color Invariant
+
+Routine spending is not an error. The transaction ledger's amount column carries an explicit sign convention with a strict color reservation:
+
+1. **Credits** render in `emerald` with an explicit `+` prefix — the money-in reservation (§3) applies unchanged.
+2. **Debits** render in standard `onSurface` text with an explicit `-` prefix — never `danger` red. Debits are the ordinary state of a spending ledger; red figures universally signal overdrafts and errors in financial UI, and painting every grocery bill in the error color destroys the signal (§6.2.2's balance-figure discipline, applied to movement figures).
+3. **Overdrawn projections** (a running-balance figure below zero, §6.1.14) render with a leading minus in standard text color — debt is an accounting state, not an error. The minus is the carrier; the color never changes.
+4. Amounts are mono, tabular, right-aligned, decimal-aligned within the column, with the ISO currency code suffix (§2.2's financial-figures rules). The explicit sign makes direction readable without the direction anchor — the anchor (§6.2's transaction row) is the redundant structural cue, never the only carrier (WCAG 1.4.1).
+5. Amounts NEVER animate (§8.4): a sync that changes a pending figure updates it statically — no count-up, no shimmer, no slide. Stability of numbers conveys trust.
+6. **Row hover feedback — the quiet full-row wash**: the dense ledger row's hover/press feedback is the §6.1.7 nav-row precedent — a full-row 2–4% `onSurface` wash on hover (6–8% on press, 150ms fade-in / 80ms press) on a `shapes.small` rounded surface inset ~8dp from the row's outer bounds (the standard margin every bounded surface carries), covering the entire row including the 32dp direction anchor — never the default rectangular ripple (its bounds bleed flush to the row edge and clip beside the anchor), never the §8.3 card lift (rows are dense items, not cards).
+
+### 6.1.11 Pinned Filter Deck
+
+Dense data-stream screens (the Transactions timeline) pin their filter controls beneath the top bar, above the scrolling stream:
+
+1. **Composition**: a full-text search field (a DENSE 36dp shared input — `DenseTextField` in `ui/components`, matching the facet chips' tier; never a stock-height input or a per-site hand-rolled widget; leading `Search` icon, trailing clear affordance), an account picker, a date-range control (open-ended presets plus a custom range via M3's `DateRangePicker` in a `DatePickerDialog` — locale-native formats AND built-in copy; the app's first localized component copy, accepted), a status filter (leading icon matching its siblings), and — when any filter is active — an active-filter pill strip with a "Clear all" Inline Text XS control (§6.1.1). Future filters (tags, automation references) slot into the deck's facet row without restructuring it.
+2. **Pinning**: the deck never scrolls with the stream — it is fixed chrome (the `ScreenShell` top-bar zone extended), so the filtering mental model stays reachable at any scroll depth. The boundary between deck and stream is a `CropSignaledScroll` crop edge: the 1dp theme-aware hairline renders only while the stream is scrolled past offset 0, dissolving at rest (§6.1.4's crop-signal principle — a pinned deck is not a hairline excuse; the signal tracks the stream, not the chrome).
+3. **The account picker IS the selection mechanism**: account groups follow the bank-connection ordering contract, with a trailing "Local copies" group for kept-as-local-copy accounts, **unchecked by default** (§6.1.15 — there is deliberately NO separate "include local copies" toggle; checking the group's header is the single mechanism, individual checks work everywhere). Group headers match the account rows' typography in bold (a group header inside a control is never more prominent than the control's own titles), and the picker carries a leading compact filter textbox ("Filter accounts…") narrowing the list client-side — with NO redundant title (the highlighted pill and the dropdown's position carry the context).
+4. **Mobile (<480dp)**: the facet chips wrap into a horizontally scrollable chip row (no horizontal page scroll — the row scrolls internally), and filter selection opens a bottom sheet with 48dp touch targets (§9's mobile baseline). The deck stays pinned; only its form compresses.
+
+### 6.1.12 Pending Badge Vocabulary
+
+Provisional entries (pending transactions) render with a badge vocabulary that reads as provisional, never alarmist:
+
+1. **The brass "Pending" pill**: a leading outlined clock glyph (~13dp, badge scale), "Pending" in bronze `brassText`, on a 12% brass wash — an OPAQUE solid composited over the plain surface rung (the §6.1.8 badge mounting rule: opaque pill, invariant under host tint), 12% wash per §3's tinted-backgrounds rule.
+2. **The amount mirrors the provisionality**: pending figures render italic and muted (`onSurfaceVariant`) — the figure is the bank's current estimate, not a settled fact; the italic treatment is the typographic signal, the pill the container signal (WCAG 1.4.1 — neither rides alone).
+3. **Fixed footprint**: the pill obeys §6.1.2's zero-layout-shift discipline — pending and booked rows render at the same height; a promotion that swaps the pill for nothing changes no geometry (the healthy booked state is UNMARKED — the absence of decoration IS the healthy signal, the same quiet-ledger principle as the unmarked healthy card).
+4. **Brass, never danger**: pending is an attention state (the brass tier, §6.2.2's re-tier ruling — retryable/provisional states are brass; danger is reserved for the severed-connection class). A cancelled pending entry simply disappears (removed per the overlay's removal rule) — there is no "cancelled" badge vocabulary to invent.
+
+### 6.1.13 End-of-Stream Ledger Stamp
+
+When a windowed stream is exhausted (the cursor returns no more rows), the list terminates with a quiet terminal row — the ledger's closing line:
+
+- Mono, `labelSmall`-scale, `onSurfaceVariant` — quieter than any content row, a typographic full stop.
+- Carries the verified total count alone (e.g. "50 transactions" — the count the windowed envelope's total matching count supplies; the earlier "· verified against your bank's records" suffix is dropped as boilerplate — the count itself carries the verification claim, and the stamp is the quietest line on the page).
+- Never a spinner graveyard: the stamp renders only after the cursor is confirmed exhausted; while windows remain, the fixed-height quiet inline loader ("Loading earlier transactions…") is the only end-of-list affordance — its height is fixed at mount/dismount so the stream never bounces (§6.1.2's zero-layout-shift discipline, applied to the list edge).
+- The stamp is the honest bottom of the hoover: below it lies data the bank no longer serves. It names what was verified, never promises completeness of the account's lifetime history.
+- **Tail clearance (the timeline's behavioral detour)**: after the stamp, the list carries a measured tail-clearance spacer (rendered only when the cursor is exhausted) sized to `max(the deficit that lets the earliest section header — with its closing balance — pin at the viewport top, the floating Today pill's ~48dp occlusion zone)` — 32dp pill + 8dp offset above the tab bar + 8dp reading cushion. Standard lists stop at their last element; a timeline does not — the earliest day is pinned like every other day, and the stamp scrolls fully clear of the pill, never permanently occluded. The blank margin below the stamp is intentional and accepted: it is the cost of every day receiving its running balance.
+
+### 6.1.14 Running-Balance Computability Boundary
+
+Section headers on the transaction timeline may carry a running balance (the projected balance at the end of that header's day) — but ONLY when the figure is computable. The boundary is a hard rule, not a judgment call:
+
+1. **Computation**: client-side backward projection — current balance minus booked transactions after that day, per currency, stacked and decimal-aligned per the dashboard hero's mixed-currency convention (never combined across currencies). Booked rows only; pending is never factored in.
+2. **Computability gate**: the projection renders only when the loaded timeline of the SELECTED accounts is temporally contiguous from now. Filter classes partition (user ruling, post-implementation): account/bank filters NEVER suppress — they select accounts, keeping each one's history whole, so the projection over the selection is exact (a single account shows its balance, a bank group shows the total held at that bank); open-ended date presets keep the projection valid within their window (the preset's lower bound joins the generalized cutoff); active search and closed historical custom ranges suppress (a tally of matching rows is not a balance; the present is excluded) — EXCEPT a custom range whose `date_to` IS today (contiguous from now, projects within its bounds) and EXCEPT rows carrying a bank `balance_after_transaction` anchor (the exact figure anchors the display at that row). Filter classes compose most-suppressively: any suppressing class in the active set suppresses, subject to the anchor exemption. The working set is the default live-account set unless local-copy accounts are explicitly selected (§6.1.15).
+3. **Suppression**: under active search, under closed historical custom ranges, and below the earliest loaded row (the hoover boundary OR an active preset's lower bound — one generalized cutoff), headers render date-only — the UI never renders an uncomputable figure (§6.2.1's principle: a hollow figure is worse than none; here the honest treatment is omission of the secondary metadata, since the date label is the header's primary content).
+4. **Bank anchors**: where a bank provided `balance_after_transaction` on a row, that exact figure anchors the projection for that account at that row — an optional refinement, never a display dependency (rows without anchors project from the current balance normally).
+5. **Overdrawn figures**: leading minus, standard text color (§6.1.10).
+
+### 6.1.15 Local-Copy Projection Handling
+
+Kept-as-local-copy accounts join the timeline as frozen history, and the running-balance projection must never silently mix frozen and live figures. The established term is **"Local copy"** everywhere (picker group name, row tag, tooltip copy) — never "archived accounts" phrasing in user-facing copy.
+
+1. **The picker group is the mechanism**: the account picker's "Local copies" group is unchecked by default; there is NO separate "include local copies" toggle. Checking the group's header selects all its accounts; individual checks work everywhere. The default working set is live-only, so the projection (§6.1.14) silently agrees with the dashboard hero.
+2. **Mixed sets — the info glyph**: when the working set mixes live and local-copy accounts, the running-balance header carries a quiet info glyph (the hero freshness glyph's metrics, §6.1.3's outlined-icon treatment) with a PERSISTENT tooltip (§6.1.2's diagnostic persistence — this is a figure-integrity disclosure, not a glanceable hint) naming the included frozen amounts per currency ("Includes local-copy balances: 1.250,00 EUR" — the figures follow the shared locale formatter, §1's regional-data guardrail). The glyph is hidden when the working set is live-only.
+3. **Local-copy rows**: frozen figures render in `onSurfaceVariant` (the archived-record convention, §6.1.8), tagged "Local copy" (the tag, §6.1.12's pill metrics). Local-copy inclusion is never a degradation (§6.2.2) — frozen data is valid data, honestly labeled.
+4. **Pure-local views**: filtering to local-copy account(s) alone projects from their frozen balances, rendered per the archived-record convention in `onSurfaceVariant` — every figure is frozen and says so.
+
+### 6.1.16 Upcoming Horizon Divider
+
+The boundary between the provisional future zone and settled history is an in-list divider row — a permanent list item that always names the direction it points:
+
+1. **Placement & anatomy**: above today's section in the timeline (below the future zone's dated sections). 36dp row, 12% brass wash, dashed hairline top+bottom borders (the only dashed borders in the system — dashed reads as "provisional boundary", distinct from every solid crop/section hairline), bronze `brassText` label: "N upcoming transactions · provisional", with a trailing "View" Inline Text XS jump affordance (omitted on mobile — the whole row is the touch target).
+2. **Permanence while the boundary exists**: the divider scrolls with the timeline and never collapses or auto-hides ON SCROLL — it is a structural landmark, not a transient signal. Unlike §6.1.4's crop hairlines (which dissolve at rest), this divider marks a data boundary. It renders ONLY while that boundary exists — a settled zone (today-or-past rows) must be present alongside the future zone; when the filtered set contains only future-zone entries there is no boundary to mark and the divider is hidden entirely (not shown-disabled), returning the moment a settled row re-enters the set (user ruling, `transaction-sync` review pass).
+3. **Re-labeling by viewing direction**: viewed from the present side it names the future ("N upcoming transactions · provisional", upward affordance); once the user has scrolled into the future zone and looks back down, it re-labels ("Present timeline begins below", downward affordance) — the divider always tells the user what lies on the OTHER side of it. Tapping it scrolls smoothly toward that side.
+
+### 6.1.17 Jump-to-Today Pill
+
+Today-anchored timelines (the transaction stream) carry a floating bidirectional anchor back to the today position:
+
+1. **Form**: a 32dp pill, horizontally centered above the tab bar (8dp offset from it), brass accent treatment per the pill vocabulary — quiet floating chrome, not a FAB (no elevation shadow; the flat paper aesthetic, §6.1.6's construction).
+2. **Appearance threshold**: available whenever the viewport has the today anchor scrolled out of view — no distance threshold (user ruling, post-implementation: the pill is a persistent wayfinding affordance, and a threshold hides it exactly when users first scroll; the earlier ~1.5 viewport-height threshold is withdrawn). Closer anchors are reachable by scroll; the pill is a wayfinder, not a rescue.
+3. **Direction**: the pill's arrow is oriented TOWARD today — upward when scrolled into the past, downward when scrolled into the future zone (a bidirectional affordance; the divider of §6.1.16 names the boundary, the pill crosses it).
+4. **Return**: tapping animates a smooth scroll back to the today anchor (no jump-cut — §8's calm easing; the timeline is a position, not a page). The pill fades out on arrival.
+5. **Fixed footprint**: the pill never overlaps the ledger scrollbar's track zone (§6.1.4 — it centers within the content column, clear of the 2dp-inset thumb).
+6. **Hover/press geometry**: the pill's hover and press feedback follows the pill's `CircleShape` geometry — the indication layer clipped to the pill's rounded bounds, or a quiet wash deepening the 12% brass fill — never a rectangular ripple background (the default indication draws the pill's rectangular bounding box).
+
+### 6.1.18 Wait-Pattern Boundary Rule
+
+Every wait belongs to exactly one of two step classes, and the boundary between them decides the feedback treatment (user-ratified, `transaction-sync` design D10, final two-tier form — the rule generalizes §8.5's tier ladder from indicator metrics to step composition):
+
+1. **Pattern A — a step that exists solely to wait** (the VerifyingStep pattern) replaces its whole content zone with the zone spinner and omits the footer: `WaitingIndicator.Zone` centered in the content zone, no actions mounted (§8.5's content-zone wait case — the "Verifying" registration step, the bank-list loading state, the resume-card loading state, the email-polling step). Nothing is lost by the replacement because there is nothing else to read and nothing to act on.
+2. **Pattern B — a step with readable content and active actions** keeps everything mounted and rides the wait IN THE BUTTON: the disabled primary button prepends the in-button spinner (§6.1.20, §8.5's carve-out) inside its content — height and shape kept, a transient 24dp width growth while waiting (the right-aligned footer edge stays fixed) — differentiated only by its disabled-state tooltip. Consent guidance, explainer cards, and credential panels are meant to be READ while the fetch runs (often the only calm moment a flow affords) — no secondary status lines, no placeholder cards, no full-page replacement. The feedback lives in the control the user is waiting on.
+3. **The boundary test is composition, not duration**: the question is never "how long is the wait?" but "what else does the step show?" — a two-second wait over readable content rides in the button; a two-second wait over nothing takes the zone replacement. A step whose content zone is empty but whose footer stays actionable is the boundary case: the footer may stay (its actions remain meaningful) with the zone spinner in the content area.
+
+**Withdrawn pattern (recorded, not for use)**: a first revision proposed a reserved fixed-height status slot above the pinned footer (a 24dp row with an inline spinner and wait copy) alongside a placeholder card in the panel slot. It was withdrawn before it landed: two independent spinners tracking different backend calls finish at different times, forcing two waits into the user's mental model where the user sees one step loading. The reserved-status-slot pattern must not be reintroduced.
+
+### 6.1.19 Tooltip Justification Principle
+
+A tooltip must justify its existence; it is never default chrome (user-ratified, `transaction-sync` design D10). Exactly two reasons admit one:
+
+1. **Naming an icon-only control** — the tooltip is the hover-time name for a control with no visible label (the theme toggle's mode-naming tooltip, §10; the refresh control's purpose line, §6.1.3). Icon-only actions additionally carry their accessible name at the semantics layer (§6.1.1a) — the tooltip serves the sighted pointer user, the name serves AT; neither substitutes for the other.
+2. **Explaining a disabled state** — a control whose enabled behavior is self-explanatory still owes the user a reason while it is unavailable (the refresh control's cooldown tooltip, §6.1.3; the AuthProgress forward button's wait-state tooltips, §6.1.20). The disabled-state tooltip is the ONLY tooltip class that appears and disappears with state.
+
+A labeled, enabled button that does what its label says never carries a tooltip — it would restate the label while adding hover cost and noise ("Continue to your bank" needs nothing). Both classes follow §6.1.2 item 4's persistence split (glanceable → short-dismiss, diagnostic → persistent); this principle governs EXISTENCE, that rule governs DURATION.
+
+### 6.1.20 SANDBOX Catalog Gating Policy
+
+Sandbox authorization flows depend on the ASPSP catalog (sandbox credentials, the auto-open popup), and a catalog fetch racing the auth request can strand the user on the bank's login page without credentials (user-ratified, `transaction-sync` design D10 — the AuthProgress step is the canonical instance):
+
+1. **Gate enablement, never mounting**: the forward button's ENABLEMENT is gated on the sandbox bank being resolvable while the catalog loads — the button stays MOUNTED in every state (the footprint rule, §6.1.2: zero layout shift, no gating by hiding). A disabled button with its wait-state tooltip (§6.1.19 class 2) is the honest representation of "not yet actionable".
+2. **The panel slot carries only resolved states**: during catalog flight the slot renders NOTHING — the wait lives in the button (§6.1.18 Pattern B), never in a placeholder card. On resolution the credentials panel composes in the `OutlinedCard` frame; on catalog failure the SAME frame renders the honest failure copy plus the documentation link (the manual path stays visible and operable).
+3. **A catalog failure never dead-ends the step**: when the catalog resolves to an error (or the bank resolves to null), the button enables UNGATED — the user can proceed to the bank's page with the failure card's documentation link as the manual path. The failure card carries the caveat; the enabled, labeled button carries NO tooltip (§6.1.19: it does what its label says). Degradation degrades the convenience, never the capability.
+
 ### 6.2 Custom Components
 
 | Component | Purpose | Notes |
@@ -564,7 +668,7 @@ Every wait in the app falls into exactly one of four tiers, escalating visual we
 
 **In-flight rules:**
 
-- **Fixed button footprint**: a busy button keeps its full height, width, and shape. It is never unmounted, collapsed, or replaced by a standalone spinner — forms must not jump during submission. The busy state lives inside the disabled button itself.
+- **Fixed button footprint**: a busy button keeps its full height and shape. It is never unmounted, collapsed, or replaced by a standalone spinner — forms must not jump during submission. The busy state lives inside the disabled button itself. **In-button spinner carve-out (§6.1.18 Pattern B)**: a disabled busy button MAY prepend `WaitingIndicator.Inline` (16dp brass ring, 8dp gap, ~150ms fade — see §8.5.1) inside its content — height and shape kept, with a transient 24dp width growth while waiting (no permanent indicator slot is reserved: altering every button's footprint for a transient wait is the gratuitous reservation this rule forbids); the label always stays visible. The prohibition covers unmounting, collapsing, or replacing the button — never a leading indicator inside the mounted button.
 - **Brass-only progress indicators**: all spinners and progress indicators use brass (`LocalBankTellerColors.brass`), never primary blue or emerald. Emerald is reserved for completed success / money-in.
 - **No skeleton shimmer on financial amounts**: amounts, balances, and figures never show skeleton placeholders or shimmer while loading. They appear at once, or not at all — stability of numbers conveys trust (§8.4).
 - **No viewport dimming, no modal progress**: the app never dims the viewport or shows indeterminate progress in a modal/popup overlay. Determinate progress (percentage bars, step counters) shown inline as part of a workflow is a separate mechanism and not constrained here.
@@ -582,7 +686,7 @@ Every standalone progress indicator in the app renders through the shared `Waiti
 
 | Surface | Component | Size | Stroke | Color | Alignment | When to use |
 |---|---|---|---|---|---|---|
-| Button | — (no spinner) | — | — | — | — | The busy state lives inside the disabled `ActionButton`/`QuietActionButton` itself; no standalone spinner is shown. |
+| Button | `WaitingIndicator.Inline` (in-button) | 16dp (`Dimens.md`) | 2.0dp | brass | prepended inside the disabled `ActionButton`, 8dp gap before the label, ~150ms fade | A wait the user rides out on the button itself (§6.1.18 Pattern B — the AuthProgress forward button's catalog-flight and auth-in-flight waits are the canonical instance). The label always stays visible; the spinner renders only while the button is disabled in a wait state; an enabled button never shows one (the §8.5 in-button carve-out). |
 | Content-zone | `WaitingIndicator.Zone` | 32dp (`Dimens.xl`) | 2.5dp | brass | horizontally centered, 48dp (`Dimens.xxl`) vertical padding | A wizard step whose entire content zone is the wait — no visible trigger button, no inline status context. |
 | Inline | `WaitingIndicator.Inline` | 16dp (`Dimens.md`) | 2.0dp | brass | as placed by caller | A wait adjacent to status text or in a card footer where surrounding content remains visible. |
 | Cold-start splash | `LoadingSplash` (bespoke) | 24dp | 2.5dp | brass | centered in brand lockup | Restricted to the cold-start routing splash; not migrated to `WaitingIndicator` because of its unique brand lockup layout. |
@@ -661,7 +765,7 @@ Acknowledged gaps. These will be defined when the app needs them, not before.
 - **Navigation**: No navigation library, back stack, or drawer. The top-level tab bar (§6.1.6) is hand-rolled client state — a `when` switch over the `Screen` enum; will be revisited only if navigation beyond that is required.
 - **Dialogs**: Defined — the remove-confirmation and missing-accounts dialogs (§6.1.8) use the M3 `AlertDialog` with the quiet/danger button grammar of their host surface.
 - **Snackbar / Toast**: Not defined. Will be needed for transient feedback.
-- **Data tables / Transaction lists**: Not defined. Will be the primary calm-mode surface.
+- **Data tables / Transaction lists**: Defined — the Transactions timeline surface (rows, filter deck, badges, stamps, dividers, projection) is specified in §6.1.10–§6.1.17; the dense two-line ledger row follows §6.1.9's card hierarchy (two-line text block, right-aligned mono figure slot) with the transaction-specific treatments from those sections.
 - **Charts / Balance visualizations**: Not defined.
 - **Empty states**: Not defined.
 - **Loading skeletons**: Not defined (only `CircularProgressIndicator` exists).

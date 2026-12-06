@@ -51,4 +51,27 @@ class PsuHeadersTest {
         // fe80::1%eth0 — a zone id is not a valid remote literal for EB
         assertNull(PsuHeaders.sanitizeIpAddress("fe80::1%eth0"))
     }
+
+    @Test
+    fun `normalizes IPv4-mapped IPv6 to the embedded IPv4 literal`() {
+        // Container bridge port forwarding (podman/Docker) intermittently
+        // surfaces the peer in the mapped form, keyed by which socket
+        // family the connection landed on. The embedded IPv4 is the same
+        // address — normalizing it keeps the Psu-Ip-Address header present
+        // (rejecting it made some initial imports fail with EB 422
+        // "psu-ip-address is not provided" while others succeeded).
+        assertEquals("127.0.0.1", PsuHeaders.sanitizeIpAddress("::ffff:127.0.0.1"))
+        assertEquals("172.17.0.1", PsuHeaders.sanitizeIpAddress("::ffff:172.17.0.1"))
+        assertEquals("192.168.1.10", PsuHeaders.sanitizeIpAddress("::ffff:192.168.1.10"))
+    }
+
+    @Test
+    fun `still rejects malformed mapped forms`() {
+        // Only the exact ::ffff:<dotted-quad> form is mapped; anything else
+        // with dots in it stays invalid IPv6 and is rejected.
+        assertNull(PsuHeaders.sanitizeIpAddress("::ffff:999.1.1.1"))
+        assertNull(PsuHeaders.sanitizeIpAddress("::ffff:not.an.ip"))
+        assertNull(PsuHeaders.sanitizeIpAddress("1::ffff:127.0.0.1"))
+        assertNull(PsuHeaders.sanitizeIpAddress("::ffff:"))
+    }
 }

@@ -217,6 +217,78 @@ private external fun dateFormatJs(epochMillis: Double, localeTag: String): Strin
 actual fun formatDateForLocale(epochMillis: Long, localeTag: String): String? =
     dateFormatJs(epochMillis.toDouble(), localeTag)
 
+@JsFun("(epochMillis, localeTag) => { try { return new Intl.DateTimeFormat(localeTag, { year: 'numeric', month: 'long', day: 'numeric' }).format(new Date(epochMillis)); } catch (e) { return null; } }")
+private external fun dateFormatLongJs(epochMillis: Double, localeTag: String): String?
+
+actual fun formatDateLongForLocale(epochMillis: Long, localeTag: String): String? =
+    dateFormatLongJs(epochMillis.toDouble(), localeTag)
+
+/**
+ * Patches Compose for Web's hidden backing input (`class="compose-backing-field"`
+ * — see upstream `ImeOptions.createDomElement`, which hardcodes
+ * `autocorrect="on"` / `autocomplete="off"`) with credential semantics.
+ *
+ * The backing input lives INSIDE the ComposeViewport's open shadow root — a
+ * document-level `querySelectorAll` never pierce it (fourth-round browser
+ * verification caught the patch silently matching zero elements), so the
+ * collector walks every element's shadowRoot in addition to the document
+ * tree.
+ *
+ * Applied immediately AND over the next few animation frames: the backing
+ * element is created per editing session in the same event as the focus
+ * change, so the immediate pass may run before it exists. The
+ * capitalization/spellcheck attributes are field-agnostic, so they go on
+ * every collected backing field; the `autocomplete` TOKEN is not — it
+ * describes the field being edited, so it is scoped to the element that
+ * actually holds focus (walked through open shadow roots). A still-live
+ * sibling field therefore never carries the focused field's token; when a
+ * field gains focus the patcher runs again for it. Once the DOM attributes are
+ * set, the browser stops capitalizing, auto-spacing after ".", suggesting
+ * corrections, and offers credential autofill instead.
+ */
+@JsFun(
+    "(autocomplete) => { " +
+        "const collect = () => { " +
+        "  const out = Array.prototype.slice.call(document.querySelectorAll('.compose-backing-field')); " +
+        "  const all = document.querySelectorAll('*'); " +
+        "  for (let i = 0; i < all.length; i++) { " +
+        "    if (all[i].shadowRoot) { " +
+        "      out.push.apply(out, all[i].shadowRoot.querySelectorAll('.compose-backing-field')); " +
+        "    } " +
+        "  } " +
+        "  return out; " +
+        "}; " +
+        "const deepActiveElement = () => { " +
+        "  let el = document.activeElement; " +
+        "  while (el && el.shadowRoot && el.shadowRoot.activeElement) { " +
+        "    el = el.shadowRoot.activeElement; " +
+        "  } " +
+        "  return el; " +
+        "}; " +
+        "const patch = () => { " +
+        "  try { " +
+        "    const focused = deepActiveElement(); " +
+        "    const fields = collect(); " +
+        "    for (let i = 0; i < fields.length; i++) { " +
+        "      const el = fields[i]; " +
+        "      el.setAttribute('autocorrect', 'off'); " +
+        "      el.setAttribute('autocapitalize', 'off'); " +
+        "      el.setAttribute('spellcheck', 'false'); " +
+        "      if (el === focused) { el.setAttribute('autocomplete', autocomplete); } " +
+        "    } " +
+        "  } catch (e) {} " +
+        "}; " +
+        "patch(); " +
+        "let frames = 0; " +
+        "const tick = () => { patch(); frames++; if (frames < 8) { requestAnimationFrame(tick); setTimeout(tick, 50); } }; " +
+        "requestAnimationFrame(tick); setTimeout(tick, 50); }"
+)
+private external fun applyLoginCredentialFieldHintsJs(autocomplete: String)
+
+actual fun applyLoginCredentialFieldHints(field: LoginCredentialField) {
+    applyLoginCredentialFieldHintsJs(loginCredentialAutocompleteToken(field))
+}
+
 /**
  * JS interop: takes a Uint8Array of PNG bytes, pre-scales the image using
  * browser canvas with smoothing, and returns a Uint8Array of scaled PNG bytes.

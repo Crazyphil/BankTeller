@@ -34,7 +34,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import it.kapfer.bankteller.ui.components.ActionButton
@@ -179,12 +182,27 @@ fun LoginScreen(viewModel: AppViewModel) {
                 onValueChange = { username = it },
                 label = { Text("Username") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                // Credential field, not free text (fourth-round review): no
+                // auto-capitalization, no autocorrect suggestions. Compose for
+                // Web maps only keyboardType/imeAction onto the backing DOM
+                // input, so autocapitalize/autocorrect are enforced by
+                // applyLoginCredentialFieldHints on focus as well.
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Next,
+                ),
                 keyboardActions = KeyboardActions(onNext = { passwordFocusRequester.requestFocus() }),
                 modifier = Modifier
                     .fillMaxWidth()
                     .fieldName("Username")
-                    .focusRequester(usernameFocusRequester),
+                    .focusRequester(usernameFocusRequester)
+                    .onFocusChanged {
+                        if (it.isFocused) {
+                            applyLoginCredentialFieldHints(LoginCredentialField.Username)
+                        }
+                    },
             )
 
             Spacer(modifier = Modifier.height(Dimens.sm))
@@ -194,13 +212,28 @@ fun LoginScreen(viewModel: AppViewModel) {
                 onValueChange = { password = it },
                 label = { Text("Password") },
                 singleLine = true,
+                // Masking stays visual (PasswordVisualTransformation) because
+                // the web backend edits a canvas-rendered field; the password
+                // semantics the browser needs (password keyboard hint, no
+                // autocap/autocorrect, current-password autofill) come from
+                // KeyboardType.Password plus applyLoginCredentialFieldHints.
                 visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
                 keyboardActions = KeyboardActions(onDone = { viewModel.login(username, password) }),
                 modifier = Modifier
                     .fillMaxWidth()
                     .fieldName("Password")
-                    .focusRequester(passwordFocusRequester),
+                    .focusRequester(passwordFocusRequester)
+                    .onFocusChanged {
+                        if (it.isFocused) {
+                            applyLoginCredentialFieldHints(LoginCredentialField.Password)
+                        }
+                    },
             )
 
             Spacer(modifier = Modifier.height(Dimens.md))

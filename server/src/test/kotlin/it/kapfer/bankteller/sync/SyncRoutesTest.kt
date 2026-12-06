@@ -26,6 +26,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import java.nio.file.Files
 import java.nio.file.Path
@@ -158,5 +159,134 @@ class SyncRoutesTest {
         assertFalse(healthy.containsKey("error_message"), "success carries no error message")
         assertEquals(now - 400L, healthy["last_fetch_at"]!!.jsonPrimitive.long)
         assertEquals("20.00", healthy["balance_amount"]!!.jsonPrimitive.content)
+    }
+
+    // -----------------------------------------------------------------------
+    // Initial-import retry parsing + part status (Lane-B carry-over, 3.2)
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun `parseImportParts treats an absent, blank or empty retry_parts request as the full import`() {
+        assertEquals(ImportPart.ALL, parseImportParts(""))
+        assertEquals(ImportPart.ALL, parseImportParts("   \n"))
+        // Absent retry_parts field (other keys don't matter).
+        assertEquals(ImportPart.ALL, parseImportParts("{}"))
+        assertEquals(ImportPart.ALL, parseImportParts("""{"other":"x"}"""))
+        // Explicitly empty / all-blank array.
+        assertEquals(ImportPart.ALL, parseImportParts("""{"retry_parts":[]}"""))
+        assertEquals(ImportPart.ALL, parseImportParts("""{"retry_parts":[" ", ""]}"""))
+        // Unparseable body degrades to the full import (not a 400).
+        assertEquals(ImportPart.ALL, parseImportParts("not json"))
+    }
+
+    @Test
+    fun `parseImportParts maps named parts with trimming and normalization`() {
+        assertEquals(setOf(ImportPart.BALANCE), parseImportParts("""{"retry_parts":["balance"]}"""))
+        assertEquals(setOf(ImportPart.TRANSACTION), parseImportParts("""{"retry_parts":["transaction"]}"""))
+        assertEquals(ImportPart.ALL, parseImportParts("""{"retry_parts":["balance","transaction"]}"""))
+        // Whitespace and case are normalized; blank entries are ignored.
+        assertEquals(setOf(ImportPart.BALANCE), parseImportParts("""{"retry_parts":["  BALANCE  "]}"""))
+        assertEquals(setOf(ImportPart.TRANSACTION), parseImportParts("""{"retry_parts":[" ", " transaction "]}"""))
+        // Duplicates collapse to the set.
+        assertEquals(
+            ImportPart.ALL,
+            parseImportParts("""{"retry_parts":["balance","balance","transaction"]}"""),
+        )
+    }
+
+    @Test
+    fun `parseImportParts returns null for an unknown part name`() {
+        // The caller answers 400 — never a silent full re-import.
+        assertNull(parseImportParts("""{"retry_parts":["nonsense"]}"""))
+        assertNull(parseImportParts("""{"retry_parts":["balance","nonsense"]}"""))
+    }
+
+    private fun seedSession(
+        db: BankTellerDatabase,
+        sessionId: String,
+        accounts: List<EbSessionStore.MergedAccount>,
+    ): Pair<Long, Map<String, Long>> {
+        EbSessionStore(db).mergeSession(sessionId, "Alpha Bank", "DE", "personal", accounts)
+        val sessionRow = db.ebSessionsQueries.selectSessionBySessionId(sessionId).executeAsOne()
+        val byUid = db.ebSessionsQueries
+            .selectAccountsBySessionIds(listOf(sessionRow.id))
+            .executeAsList()
+            .associate { (it.uid ?: "") to it.id }
+        return sessionRow.id to byUid
+    }
+
+    private fun initialRun(db: BankTellerDatabase, sessionRowId: Long): Long {
+        val now = System.currentTimeMillis()
+        db.balancesQueries.insertSyncLog(sessionRowId, "initial", now - 1_000, now, "success", null, null)
+        return db.balancesQueries.selectLatestSyncLogIdBySessionId(sessionRowId).executeAsOne()
+    }
+
+    private fun statusOf(engine: BalanceSyncEngine, sessionRowId: Long?, kind: String): String =
+        buildImportPartStatus(engine, sessionRowId, kind)["status"]!!.jsonPrimitive.content
+
+    @Test
+    fun `buildImportPartStatus is pending without a session or without outcomes`() {
+        val db: BankTellerDatabase = DatabaseFactory.init()
+        val engine = BalanceSyncEngine(db) { error("import status must never call Enable Banking") }
+
+        // No session row at all.
+        assertEquals("pending", statusOf(engine, null, "balance"))
+        assertEquals("pending", statusOf(engine, null, "transaction"))
+
+        // A session with accounts but no initial outcome rows yet.
+        val (sessionRowId, _) = seedSession(db, "s1", listOf(mergedAccount("DE1", "u1", "Giro")))
+        assertEquals("pending", statusOf(engine, sessionRowId, "balance"))
+        assertEquals("pending", statusOf(engine, sessionRowId, "transaction"))
+    }
+
+    @Test
+    fun `buildImportPartStatus resolves success, error and rate_limited from initial outcomes`() {
+        val db: BankTellerDatabase = DatabaseFactory.init()
+        val engine = BalanceSyncEngine(db) { error("import status must never call Enable Banking") }
+        val (sessionRowId, ids) = seedSession(
+            db,
+            "s1",
+            listOf(mergedAccount("DE1", "u1", "Giro"), mergedAccount("DE2", "u2", "Spar")),
+        )
+        val run = initialRun(db, sessionRowId)
+        val now = System.currentTimeMillis()
+
+        fun outcome(
+            uid: String,
+            kind: String,
+            status: String,
+            bin: String?,
+            code: String?,
+            message: String?,
+            at: Long,
+        ) = db.syncOutcomesQueries.insertSyncOutcomeOfKind(
+            sync_log_id = run,
+            account_id = ids.getValue(uid),
+            status = status,
+            error_bin = bin,
+            error_code = code,
+            error_message = message,
+            fetched_at = at,
+            kind = kind,
+        )
+
+        // Both balance outcomes success → success.
+        outcome("u1", "balance", "success", null, null, null, now)
+        outcome("u2", "balance", "success", null, null, null, now)
+        assertEquals("success", statusOf(engine, sessionRowId, "balance"))
+
+        // A later failing balance outcome for u1 flips the part to error; the
+        // failure's bin/message ride along (u2 remains the only success).
+        outcome("u1", "balance", "error", "transient", "EB-1", "Read timed out", now + 1)
+        val balance = buildImportPartStatus(engine, sessionRowId, "balance")
+        assertEquals("error", balance["status"]!!.jsonPrimitive.content)
+        assertEquals("transient", balance["error_bin"]!!.jsonPrimitive.content)
+        assertEquals("Read timed out", balance["error_message"]!!.jsonPrimitive.content)
+
+        // rate_limited outranks a plain error in the same part (u1
+        // rate_limited, u2 error → rate_limited).
+        outcome("u1", "transaction", "rate_limited", "rate_limit", "EB-429", "slow down", now + 2)
+        outcome("u2", "transaction", "error", "transient", "EB-2", "boom", now + 2)
+        assertEquals("rate_limited", statusOf(engine, sessionRowId, "transaction"))
     }
 }

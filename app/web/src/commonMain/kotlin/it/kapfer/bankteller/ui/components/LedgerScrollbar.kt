@@ -167,21 +167,70 @@ fun LedgerScrollbar(
 }
 
 /**
+ * Pinned-sticky-header anchor selection (the 9.3 re-test finding): which
+ * entry of the visible window the scroll-offset estimate anchors on — 0
+ * (the first visible item) in a continuous layout, or 1 (the first
+ * FLOATING item) when the first visible item is a header pinned to the
+ * viewport top. A pinned header keeps its REGULAR index while the content
+ * scrolled far beneath it, and the content OVERLAPS it (in a continuous
+ * layout the second item's top is exactly the first item's bottom) —
+ * either broken continuity betrays the pin (JetBrains' own
+ * Scrollbar.skiko.kt documents the same break: "The currently stickied
+ * header always appears in the list of visible items, with its regular
+ * index"). Anchoring on a pinned header freezes offsetPx at 0 for the
+ * whole pinned range — the glued-thumb defect. Pure in its inputs so the
+ * heuristic is unit-testable.
+ */
+internal fun stickyHeaderAnchorIndex(
+    firstIndex: Int,
+    firstOffset: Int,
+    firstSize: Int,
+    secondIndex: Int,
+    secondOffset: Int,
+): Int =
+    if (firstIndex < secondIndex - 1 || firstOffset + firstSize > secondOffset) 1 else 0
+
+/**
  * [LazyListLayoutInfo]-to-[ScrollbarMetrics] adapter — shared by the
  * [LazyListState]-driven scrollbar and the wizard scaffold's divider
  * predicates, so both shapes reduce to the same (offset, range) pair.
+ *
+ * PINNED-STICKY-HEADER HEURISTIC (the 9.3 re-test finding — the thumb
+ * "doesn't react" on the Transactions timeline, the app's only
+ * sticky-header list): a PINNED sticky header remains first in
+ * visibleItemsInfo at a frozen top offset while content scrolls beneath
+ * it, so anchoring the estimate on visible[0] freezes offsetPx at 0 for
+ * the entire pinned range — the thumb glues to the track top, the fade
+ * logic (activityTick keys on offsetPx > 0) never wakes from scroll, and
+ * the crop hairline predicates never fire. See
+ * [stickyHeaderAnchorIndex] for the detection and the same limitation as
+ * the JetBrains heuristic: two stacked pinned headers with no floating
+ * item between them fall back to the frozen anchor (an edge case of
+ * empty groups; accepted).
  */
 internal fun lazyListScrollbarMetrics(info: LazyListLayoutInfo): ScrollbarMetrics {
-    val first = info.visibleItemsInfo.firstOrNull()
+    val visible = info.visibleItemsInfo
     val lazyViewportPx = info.viewportEndOffset - info.viewportStartOffset
-    if (first == null || lazyViewportPx <= 0) {
+    if (visible.isEmpty() || lazyViewportPx <= 0) {
         return ScrollbarMetrics(0, 0, lazyViewportPx)
     }
-    val last = info.visibleItemsInfo.last()
+    val anchorOffset = if (visible.size >= 2) {
+        stickyHeaderAnchorIndex(
+            firstIndex = visible[0].index,
+            firstOffset = visible[0].offset,
+            firstSize = visible[0].size,
+            secondIndex = visible[1].index,
+            secondOffset = visible[1].offset,
+        )
+    } else {
+        0
+    }
+    val anchor = visible[anchorOffset]
+    val last = visible.last()
     return lazyScrollbarMetrics(
-        firstIndex = first.index,
-        firstOffset = first.offset - info.viewportStartOffset,
-        firstSize = first.size,
+        firstIndex = anchor.index,
+        firstOffset = anchor.offset - info.viewportStartOffset,
+        firstSize = anchor.size,
         lastIndex = last.index,
         lastStartOffset = last.offset - info.viewportStartOffset,
         totalItems = info.totalItemsCount,
@@ -308,7 +357,15 @@ private fun LedgerScrollbarImpl(
                 Box(modifier = thumbModifier)
             } else {
                 Box(
-                    modifier = thumbModifier.pointerInput(thumbPx) {
+                    // Stable key (Unit): a keyed pointerInput(thumbPx) RESTARTS
+                    // the gesture whenever the thumb length changes mid-drag
+                    // (it does — content metrics shift as the list scrolls),
+                    // silently releasing the drag every few pixels (the 9.3
+                    // manual-verification finding). The thumb length is read
+                    // INSIDE the drag handler instead, so the modifier never
+                    // re-keys and one press-drag tracks the pointer for its
+                    // full travel.
+                    modifier = thumbModifier.pointerInput(Unit) {
                         detectVerticalDragGestures(
                             onDragStart = { dragging = true },
                             onVerticalDrag = { change, dragAmount ->

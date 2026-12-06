@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
@@ -51,14 +52,20 @@ internal val dashboardTab = AppTab(
     icon = Icons.Outlined.Dashboard,
 )
 
+internal val transactionsTab = AppTab(
+    id = "transactions",
+    label = "Transactions",
+    icon = Icons.AutoMirrored.Outlined.ReceiptLong,
+)
+
 internal val settingsTab = AppTab(
     id = "settings",
     label = "Settings",
     icon = Icons.Outlined.Settings,
 )
 
-/** The tab bar's entries as a fixed list (D3): dashboard first, settings second. */
-internal val appTabBarEntries = listOf(dashboardTab, settingsTab)
+/** The tab bar's entries as a fixed list (spec: app-navigation): dashboard first, transactions second, settings third. */
+internal val appTabBarEntries = listOf(dashboardTab, transactionsTab, settingsTab)
 
 /**
  * Hand-rolled bottom tab bar (bank-connection-management D3, tab bar

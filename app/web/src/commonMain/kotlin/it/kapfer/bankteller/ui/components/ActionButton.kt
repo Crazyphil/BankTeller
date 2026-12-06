@@ -1,6 +1,13 @@
 package it.kapfer.bankteller.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -8,7 +15,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -48,6 +60,17 @@ val LocalActionBusy = staticCompositionLocalOf<Boolean> { false }
  * requests are in flight. Controls that both navigate AND fire a server
  * request (e.g. "Restart onboarding" → POST reset) ARE server-action buttons
  * and use [ActionButton]/[QuietActionButton].
+ *
+ * Wait feedback (design D10 revision 2 — the single feedback location is the
+ * button): [wait] prepends a 16dp brass [WaitingIndicator.Inline] ring inside
+ * the mounted button with an 8dp gap before the label. This is the explicit
+ * §8.5 carve-out (the rule forbids unmounting/collapsing/replacing a control,
+ * never a leading indicator inside the mounted button): the label stays
+ * visible, the button is never replaced by a spinner. The spinner renders only
+ * while [wait] is true (a wait state — the button is disabled by the busy/domain
+ * condition); an enabled button never shows it. [waitDescription] becomes the
+ * disabled button's state description (and the caller typically mirrors it as a
+ * tooltip). Both default off, so existing call sites are unchanged.
  */
 @Composable
 fun ActionButton(
@@ -55,12 +78,37 @@ fun ActionButton(
     label: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    wait: Boolean = false,
+    waitDescription: String? = null,
 ) {
+    val semanticsModifier = if (wait && waitDescription != null) {
+        modifier.semantics { stateDescription = waitDescription }
+    } else {
+        modifier
+    }
     Button(
         onClick = onClick,
-        modifier = modifier,
+        modifier = semanticsModifier,
         enabled = enabled && !LocalActionBusy.current,
     ) {
+        // D10 rev 2: leading wait ring inside the mounted button (~150ms
+        // fade-in), label always visible. The ring carries the canonical
+        // Compose progress semantics (Role.Progressbar has no member in this
+        // Compose version; progressBarRangeInfo is what progressSemantics sets).
+        AnimatedVisibility(
+            visible = wait,
+            enter = fadeIn(animationSpec = tween(durationMillis = 150)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 150)),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                WaitingIndicator.Inline(
+                    modifier = Modifier.semantics {
+                        progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+                    },
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,

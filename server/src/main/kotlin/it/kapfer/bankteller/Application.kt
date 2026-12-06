@@ -19,6 +19,7 @@ import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import io.ktor.server.sessions.serialization.KotlinxSessionSerializer
 import it.kapfer.bankteller.enablebanking.EnableBankingClient
+import it.kapfer.bankteller.enablebanking.derivePsuIpAddress
 import it.kapfer.bankteller.enablebanking.EnableBankingControlPlaneClient
 import it.kapfer.bankteller.enablebanking.buildEnableBankingClient
 import it.kapfer.bankteller.onboarding.OnboardingService
@@ -28,6 +29,7 @@ import it.kapfer.bankteller.connections.connectionsRoutes
 import it.kapfer.bankteller.server.*
 import it.kapfer.bankteller.sync.BalanceSyncEngine
 import it.kapfer.bankteller.sync.syncRoutes
+import it.kapfer.bankteller.sync.transactionsRoutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -256,6 +258,7 @@ fun Application.module(
         onboardingRoutes(database, onboardingService, cpClient, ebClientFactory, flowRecordStore)
         accountLinkingRoutes(database, cpClient, ebClientFactory, flowRecordStore, onboardingService)
         syncRoutes(syncEngine)
+        transactionsRoutes(syncEngine)
         connectionsRoutes(database, ebClientFactory)
 
         // API routes
@@ -311,7 +314,7 @@ fun Application.module(
                 // PSU context. The response does NOT wait for the run.
                 syncEngine.triggerUserRun(
                     it.kapfer.bankteller.enablebanking.PsuHeaders(
-                        ipAddress = it.kapfer.bankteller.enablebanking.PsuHeaders.sanitizeIpAddress(ip),
+                        ipAddress = call.derivePsuIpAddress(),
                         userAgent = call.request.headers["User-Agent"],
                     ),
                     "login",

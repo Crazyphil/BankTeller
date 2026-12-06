@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import it.kapfer.bankteller.onboarding.WizardFlowIdentity
+import it.kapfer.bankteller.onboarding.authProgressSandboxGatingActive
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -1645,6 +1646,205 @@ class AppViewModelTest {
         assertFalse(vm.reAuthBank?.hasStoredAccounts == true)
         advanceUntilIdle()
         assertEquals(listOf(FakeApiClient.StartAuthCall("Demo Bank", "DE", "personal")), fakeApi.startAuthCalls)
+    }
+
+    @Test
+    fun startReauthorizationFlow_prefetchesAspspsCatalog_soSandboxCredentialsResolve() = runTest(testDispatcher) {
+        // Regression: the direct re-auth path (dashboard "Refresh
+        // authorization" → AuthProgress) never fetched the ASPSP catalog —
+        // aspspsState stayed in its cold-boot Loading state, reAuthBankAspsp
+        // resolved null, and the sandbox credentials panel never composed
+        // nor did the Continue click open the credentials popup. The flow
+        // now runs the same D11 background prefetch the resume paths use.
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca")
+        fakeApi.nextAspspsResult = AspspsResult.Ok(
+            listOf(
+                Aspssp(
+                    "Nordea", "FI", "BIC1", null, listOf("personal"), 86400L,
+                    sandbox = SandboxCredentials(listOf(SandboxUser("user", "pass"))),
+                ),
+            ),
+        )
+        vm.startReauthorizationFlow(
+            BankData(
+                bankName = "Nordea",
+                bankCountry = "FI",
+                logo = null,
+                validUntil = null,
+                syncState = "fresh",
+                lastSyncAt = null,
+                lastSuccessAt = null,
+                accounts = emptyList(),
+                consentBroken = false,
+                psuType = "personal",
+            ),
+        )
+        // The prefetch fired with the flow start — exactly once (dedup
+        // through the shared fetch job; the coroutine only executes once
+        // the test dispatcher runs it).
+        advanceUntilIdle()
+        assertEquals(1, fakeApi.aspspsCallCount)
+        // The catalog landed and the re-auth bank resolves in it: the
+        // AuthProgress sandbox-credentials panel and the auto-open popup
+        // (authProgressSandboxBank → reAuthBankAspsp) both find the bank.
+        assertTrue(vm.aspspsState is AspspsState.Loaded)
+        val aspsp = vm.reAuthBankAspsp
+        assertNotNull(aspsp)
+        assertEquals("Nordea", aspsp.name)
+        assertEquals("FI", aspsp.country)
+        assertNotNull(aspsp.sandbox)
+    }
+
+    @Test
+    fun authProgressSandboxGating_activeWhileCatalogInFlight() = runTest(testDispatcher) {
+        // D10 race fix (task 7.2): in SANDBOX re-auth mode the forward button's
+        // enablement is gated while the ASPSP catalog is still Loading and the
+        // sandbox bank cannot resolve — an enabled button in that window would
+        // redirect WITHOUT the credentials popup opening. Rendering is a Compose
+        // concern; this pins the state-machine predicate the button consumes.
+        fakeApi.nextAuthState = AuthState.Authenticated("admin")
+        fakeApi.nextOnboardingStatus = OnboardingStatus(enableBankingConfigured = true, appState = "active")
+        fakeApi.nextOnboardingState = OnboardingState(
+            requiresRelogin = false,
+            linkingCompleted = true,
+            authCompleted = true,
+            authError = null,
+            selectedBank = null,
+            authFailed = false,
+            route = "dashboard",
+            environment = "SANDBOX",
+        )
+        vm.checkAuth()
+        advanceUntilIdle()
+        assertEquals("SANDBOX", vm.registrationEnvironment)
+
+        // Hold the catalog in flight while the re-auth flow starts (startAuth
+        // has no delay, so only the ASPSP fetch stays suspended).
+        fakeApi.nextAspspsResult = AspspsResult.Ok(
+            listOf(Aspssp("Nordea", "FI", "BIC1", null, listOf("personal"), 86400L)),
+        )
+        fakeApi.aspspsCallDelayMs = 1_000L
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca")
+        vm.startReauthorizationFlow(
+            BankData(
+                bankName = "Nordea",
+                bankCountry = "FI",
+                logo = null,
+                validUntil = null,
+                syncState = "fresh",
+                lastSyncAt = null,
+                lastSuccessAt = null,
+                accounts = emptyList(),
+                consentBroken = false,
+                psuType = "personal",
+            ),
+        )
+        // StandardTestDispatcher trap: run the scheduled coroutines to the
+        // current virtual time BEFORE asserting — startAuth completes, the
+        // catalog fetch suspends inside its delay (still Loading).
+        runCurrent()
+
+        assertTrue(vm.aspspsState is AspspsState.Loading)
+        assertTrue(
+            authProgressSandboxGatingActive(vm),
+            "catalog in flight + unresolved sandbox bank must gate the button",
+        )
+
+        // Once the catalog lands (bank resolvable) the gating releases.
+        advanceUntilIdle()
+        assertTrue(vm.aspspsState is AspspsState.Loaded)
+        assertFalse(authProgressSandboxGatingActive(vm))
+    }
+
+    @Test
+    fun authProgressSandboxGating_releasesOnCatalogError() = runTest(testDispatcher) {
+        // D10: a catalog failure must NEVER dead-end the step — the failure
+        // card + docs link carry the manual path and the forward button enables
+        // ungated, so the gating predicate goes false on Error.
+        fakeApi.nextAuthState = AuthState.Authenticated("admin")
+        fakeApi.nextOnboardingStatus = OnboardingStatus(enableBankingConfigured = true, appState = "active")
+        fakeApi.nextOnboardingState = OnboardingState(
+            requiresRelogin = false,
+            linkingCompleted = true,
+            authCompleted = true,
+            authError = null,
+            selectedBank = null,
+            authFailed = false,
+            route = "dashboard",
+            environment = "SANDBOX",
+        )
+        vm.checkAuth()
+        advanceUntilIdle()
+
+        fakeApi.nextAspspsResult = AspspsResult.Error("Catalog unreachable")
+        fakeApi.aspspsCallDelayMs = 0L
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca")
+        vm.startReauthorizationFlow(
+            BankData(
+                bankName = "Nordea",
+                bankCountry = "FI",
+                logo = null,
+                validUntil = null,
+                syncState = "fresh",
+                lastSyncAt = null,
+                lastSuccessAt = null,
+                accounts = emptyList(),
+                consentBroken = false,
+                psuType = "personal",
+            ),
+        )
+        advanceUntilIdle()
+
+        assertTrue(vm.aspspsState is AspspsState.Error)
+        assertFalse(
+            authProgressSandboxGatingActive(vm),
+            "a catalog error releases the gating (never dead-end the step)",
+        )
+    }
+
+    @Test
+    fun authProgressSandboxGating_inertOutsideSandbox() = runTest(testDispatcher) {
+        // D10: the catalog gating is SANDBOX-only — a PRODUCTION re-auth must
+        // keep the forward button enabled regardless of catalog state.
+        fakeApi.nextAuthState = AuthState.Authenticated("admin")
+        fakeApi.nextOnboardingStatus = OnboardingStatus(enableBankingConfigured = true, appState = "active")
+        fakeApi.nextOnboardingState = OnboardingState(
+            requiresRelogin = false,
+            linkingCompleted = true,
+            authCompleted = true,
+            authError = null,
+            selectedBank = null,
+            authFailed = false,
+            route = "dashboard",
+            environment = "PRODUCTION",
+        )
+        vm.checkAuth()
+        advanceUntilIdle()
+        assertEquals("PRODUCTION", vm.registrationEnvironment)
+
+        fakeApi.nextAspspsResult = AspspsResult.Ok(
+            listOf(Aspssp("Nordea", "FI", "BIC1", null, listOf("personal"), 86400L)),
+        )
+        fakeApi.aspspsCallDelayMs = 1_000L
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca")
+        vm.startReauthorizationFlow(
+            BankData(
+                bankName = "Nordea",
+                bankCountry = "FI",
+                logo = null,
+                validUntil = null,
+                syncState = "fresh",
+                lastSyncAt = null,
+                lastSuccessAt = null,
+                accounts = emptyList(),
+                consentBroken = false,
+                psuType = "personal",
+            ),
+        )
+        runCurrent()
+        assertTrue(vm.aspspsState is AspspsState.Loading)
+        assertFalse(authProgressSandboxGatingActive(vm))
+        advanceUntilIdle()
     }
 
     @Test
@@ -4105,6 +4305,45 @@ class AppViewModelTest {
     }
 
     @Test
+    fun importStep_transactionPartFailure_scopesRetryToFailedPart() = runTest(testDispatcher) {
+        // Task 7.1 (transaction-sync): the combined import's partial
+        // failure — balances imported, transaction hoover failed — keeps
+        // the import step in its failure presentation naming ONLY the
+        // transaction part, and the retry request carries retry_parts =
+        // ["transaction"] so the server re-runs only the failed part.
+        // (The checkAuth route is established first — the ViewModel starts
+        // at Loading until an auth state read routes it, same as the other
+        // import-step tests.)
+        fakeApi.nextAuthState = AuthState.Authenticated("admin")
+        vm.checkAuth()
+        advanceUntilIdle()
+        fakeApi.nextImportBalancesResult = SyncTriggerResult(started = true, coalesced = false, cooldownRemainingSeconds = null)
+        fakeApi.accountsDataSequence = listOf(
+            AccountsData(
+                banks = listOf(connectedBank()),
+                syncInProgress = false,
+                initialImport = InitialImportStatus(
+                    balance = InitialImportPart(status = "success"),
+                    transaction = InitialImportPart(status = "error"),
+                ),
+            ),
+        )
+        vm.startInitialImport()
+        advanceTimeBy(3100L) // first poll tick: sync done, parts reported
+        runCurrent()
+        assertTrue(vm.importFailed)
+        assertEquals(setOf("transaction"), vm.importFailedParts)
+        assertEquals(Screen.Dashboard, vm.currentScreen)
+
+        // The retry scopes to the failed part only (the fake captures the
+        // scoping; the run re-triggers with a fresh full-import result).
+        fakeApi.nextImportBalancesResult = SyncTriggerResult(started = true, coalesced = false, cooldownRemainingSeconds = null)
+        vm.retryInitialImport()
+        advanceUntilIdle()
+        assertEquals(setOf("transaction"), fakeApi.lastImportRetryParts)
+    }
+
+    @Test
     fun zeroAccountNotice_neverFiresWhenOtherBanksExist() = runTest(testDispatcher) {
         // Add-mode import on a running system (D11): a zero-account bank
         // beside a working bank never arms the notice.
@@ -4145,7 +4384,9 @@ class AppViewModelTest {
         // zero accounts) matches the onboarding first connection, but the
         // spec's "SHALL NOT fire in add-mode" rules the notice out — the
         // mode flag (still live in-session here) suppresses it, and the
-        // import step ROUTES NORMALLY (dashboard, standing empty state).
+        // import completes WITHOUT navigation (the standing empty state
+        // carries the presentation once the user surfaces on the
+        // dashboard).
         vm.startAddBankFlow()
         advanceUntilIdle()
         assertTrue(vm.isAddMode)
@@ -4156,12 +4397,15 @@ class AppViewModelTest {
         vm.startInitialImport()
         advanceTimeBy(3100L)
         runCurrent()
-        // NO notice (mode-gated) — and the import completed + routed
-        // normally (never mode-gated): the dashboard's standing empty
-        // state carries the presentation.
+        // NO notice (mode-gated) — and the import completed without
+        // navigating: the import step is a backgroundable process
+        // (app-navigation: no auto-continue), so the user stays wherever
+        // they are — here the add-mode wizard surface the import was
+        // started from. The dashboard's standing empty state carries the
+        // presentation once the user surfaces there.
         assertNull(vm.zeroAccountNoticeBank)
         assertFalse(vm.importInProgress)
-        assertEquals(Screen.Dashboard, vm.currentScreen)
+        assertEquals(Screen.Onboarding, vm.currentScreen)
     }
 
     @Test
@@ -4451,6 +4695,38 @@ class AppViewModelTest {
     }
 
     @Test
+    fun importCompletion_doesNotCancelActiveWizardFlow() = runTest(testDispatcher) {
+        // The import step is a backgroundable process (app-navigation: the
+        // user may edit settings or connect another bank mid-import; no
+        // auto-continue). The completion poll used to route to the
+        // dashboard unconditionally, cancelling whatever the user had
+        // started meanwhile — e.g. a fresh add-bank wizard entered while
+        // the PREVIOUS bank's import was still running. The completion
+        // clears the import state and nothing else: the full-page wizard
+        // overlay must survive.
+        vm.openDashboardTab()
+        fakeApi.nextImportBalancesResult = SyncTriggerResult(started = true, coalesced = false, cooldownRemainingSeconds = null)
+        fakeApi.accountsDataSequence = listOf(
+            AccountsData(banks = listOf(connectedBank()), syncInProgress = false),
+        )
+        vm.startInitialImport()
+        // Mid-import, the user opens the add-bank wizard (full-page
+        // overlay entered from the dashboard surface).
+        vm.startAddBankFlow()
+        assertEquals(Screen.Onboarding, vm.currentScreen)
+        assertTrue(vm.addModeActive)
+        // The import's completion poll fires: state clears, the wizard
+        // stays where the user is.
+        advanceTimeBy(3100L)
+        runCurrent()
+        assertFalse(vm.importInProgress)
+        assertFalse(vm.importFailed)
+        assertEquals(Screen.Onboarding, vm.currentScreen)
+        assertTrue(vm.addModeActive)
+        assertEquals(OnboardingStep.BankSelection, vm.onboardingStep)
+    }
+
+    @Test
     fun importStep_greetingDataAvailable_aboveTheConfinedStep() = runTest(testDispatcher) {
         // Designer amendment 1 (state-machine level): the greeting
         // renders ABOVE the confined step — which requires the username
@@ -4509,6 +4785,146 @@ class AppViewModelTest {
         vm.exitReAuthMode()
         advanceUntilIdle()
         assertEquals(Screen.Settings, vm.currentScreen)
+    }
+
+    // ---------------------------------------------------------------
+    // Transaction stream loading (review B4/B5)
+    // ---------------------------------------------------------------
+
+    /** An accounts-payload account: `inConsent == 0` is a LOCAL COPY. */
+    private fun filteredAccount(id: Long, inConsent: Long = 1L): AccountData = AccountData(
+        id = id,
+        name = "Account $id",
+        iban = null,
+        currency = "EUR",
+        balanceAmount = null,
+        balanceCurrency = null,
+        balanceType = null,
+        referenceDate = null,
+        fetchedAt = null,
+        inConsent = inConsent,
+    )
+
+    @Test
+    fun relaunchDuringSlowLoad_keepsTheNewJobsLoadingFlag() = runTest(testDispatcher) {
+        // B4: every search keystroke cancels the in-flight load and starts a
+        // replacement. The cancelled job's finally used to run AFTER the
+        // replacement's inline prefix (cancellation resumption is queued, the
+        // launch prefix is not) and cleared the replacement's flags — the
+        // loading placeholder flickered away mid-load on a slow network.
+        fakeApi.transactionsCallDelayMs = 1_000L
+        fakeApi.nextTransactionsResponse = TransactionsResponse(emptyList(), null, 0L)
+        fakeApi.nextUpcomingTransactionsResponse = TransactionsResponse(emptyList(), null, 0L)
+
+        vm.loadTransactions()
+        runCurrent() // the first load's two zone calls suspend in the delay
+        assertTrue(vm.isTransactionsLoading, "the first load is in flight")
+        assertEquals(2, fakeApi.transactionsCalls.size)
+
+        advanceTimeBy(400L)
+        runCurrent()
+        assertTrue(vm.isTransactionsLoading, "still the first load")
+
+        // A search keystroke relaunches mid-flight: the first job is cancelled,
+        // the replacement's prefix claims the flags.
+        vm.loadTransactions()
+        runCurrent()
+
+        assertTrue(
+            vm.isTransactionsLoading,
+            "the cancelled job's finally must not clear the replacement's loading flag",
+        )
+        assertFalse(vm.isPagingTransactions, "the replacement is a full reload, not a page")
+        assertNull(vm.transactionsError, "cancellation is never recorded as a load error")
+
+        // The flag holds until the REPLACEMENT completes (t = 400 + 1000).
+        advanceTimeBy(500L)
+        runCurrent()
+        assertTrue(vm.isTransactionsLoading, "the replacement is still in flight")
+
+        advanceUntilIdle()
+        assertFalse(vm.isTransactionsLoading, "cleared once the replacement lands")
+        assertFalse(vm.isPagingTransactions)
+        assertNull(vm.transactionsError)
+    }
+
+    @Test
+    fun failedInitialLoad_isRecorded_notRenderedAsAnEmptyAccount() = runTest(testDispatcher) {
+        // ApiClient folds transport/HTTP failures into null. With no stale rows
+        // to keep, an unrecorded failure is indistinguishable from an empty
+        // account ("No transactions found" for both).
+        vm.loadTransactions()
+        advanceUntilIdle()
+        assertFalse(vm.isTransactionsLoading)
+        assertTrue(vm.transactionsStream.isEmpty())
+        assertNotNull(vm.transactionsError, "a failed load is distinguishable from an empty account")
+
+        // A successful reload clears the stale failure.
+        fakeApi.nextTransactionsResponse = TransactionsResponse(emptyList(), null, 0L)
+        vm.loadTransactions()
+        advanceUntilIdle()
+        assertNull(vm.transactionsError, "a fresh load clears the previous failure")
+    }
+
+    @Test
+    fun nullSelection_withOnlyLocalCopyAccounts_signalsTheExplicitEmptySelection() = runTest(testDispatcher) {
+        // B5: null stored selection + zero live accounts (every account
+        // in_consent = 0 after a re-authorization dropped the live copies).
+        // The absent parameter would mean "EVERY account" server-side —
+        // local copies included — while the picker is fully unchecked (the
+        // 9.13 "No accounts selected" story): the pill/picker/list
+        // contradiction 9.13/9.15 ban.
+        fakeApi.accountsDataSequence = listOf(
+            AccountsData(
+                banks = listOf(
+                    connectedBank(accounts = listOf(filteredAccount(7L, inConsent = 0L))),
+                ),
+                syncInProgress = false,
+            ),
+        )
+        vm.refreshAccounts()
+        advanceUntilIdle()
+        assertNull(vm.transactionsSelectedAccountIds, "the stored selection stays the derived default")
+
+        vm.loadTransactions()
+        advanceUntilIdle()
+
+        val mainCall = fakeApi.transactionsCalls.single { it.zone == null }
+        assertEquals(
+            emptyList<Long>(),
+            mainCall.accountIds,
+            "9.13: the request signals an EXPLICIT EMPTY selection (account_id=), never the absent parameter",
+        )
+        val upcomingCall = fakeApi.transactionsCalls.single { it.zone == "upcoming" }
+        assertEquals(emptyList<Long>(), upcomingCall.accountIds)
+    }
+
+    @Test
+    fun nullSelection_withLiveAccounts_requestsOnlyTheLiveAccounts() = runTest(testDispatcher) {
+        // The null-selection default is unchanged as long as one live account
+        // exists: live-only-all-live, local copies excluded.
+        fakeApi.accountsDataSequence = listOf(
+            AccountsData(
+                banks = listOf(
+                    connectedBank(
+                        accounts = listOf(
+                            filteredAccount(1L),
+                            filteredAccount(2L),
+                            filteredAccount(3L, inConsent = 0L),
+                        ),
+                    ),
+                ),
+                syncInProgress = false,
+            ),
+        )
+        vm.refreshAccounts()
+        advanceUntilIdle()
+
+        vm.loadTransactions()
+        advanceUntilIdle()
+
+        val mainCall = fakeApi.transactionsCalls.single { it.zone == null }
+        assertEquals(listOf(1L, 2L), mainCall.accountIds, "the default selection stays live-only-all-live")
     }
 
     /** A dashboard-route state for resolver tests. */
@@ -4694,8 +5110,12 @@ private class FakeApiClient(private val now: () -> Long = ::getCurrentEpochMilli
         }
     var importBalancesCallCount = 0
         private set
-    override suspend fun importBalances(): SyncTriggerResult? {
+    /** Captures the retry-parts scoping of the last import call (empty = full import). */
+    var lastImportRetryParts: Set<String> = emptySet()
+        private set
+    override suspend fun importBalances(retryParts: Set<String>): SyncTriggerResult? {
         importBalancesCallCount++
+        lastImportRetryParts = retryParts
         return nextImportBalancesResult
     }
 
@@ -4748,6 +5168,45 @@ private class FakeApiClient(private val now: () -> Long = ::getCurrentEpochMilli
         }
     }
 
+    var nextTransactionsResponse: TransactionsResponse? = null
+    var nextUpcomingTransactionsResponse: TransactionsResponse? = null
+
+    /**
+     * When > 0, [getTransactions] suspends for this long (the busy-state
+     * seam precedent of [aspspsCallDelayMs]): the B4 cancellation-race test
+     * needs a load that is observably in flight across a relaunch.
+     */
+    var transactionsCallDelayMs: Long = 0L
+    var transactionsCalls: MutableList<TransactionsCallRecord> = mutableListOf()
+
+    override suspend fun getTransactions(
+        accountIds: List<Long>?,
+        dateFrom: String?,
+        dateTo: String?,
+        status: String?,
+        search: String?,
+        cursor: String?,
+        zone: String?,
+    ): TransactionsResponse? {
+        transactionsCalls.add(
+            TransactionsCallRecord(
+                accountIds = accountIds,
+                dateFrom = dateFrom,
+                dateTo = dateTo,
+                status = status,
+                search = search,
+                cursor = cursor,
+                zone = zone,
+            )
+        )
+        if (transactionsCallDelayMs > 0) delay(transactionsCallDelayMs)
+        return if (zone == "upcoming") {
+            nextUpcomingTransactionsResponse
+        } else {
+            nextTransactionsResponse
+        }
+    }
+
     override suspend fun getLinkStatus(aspspName: String?, aspspCountry: String?): Boolean? {
         linkStatusCalls.add(aspspName to aspspCountry)
         return nextLinkStatus
@@ -4794,6 +5253,16 @@ private class FakeApiClient(private val now: () -> Long = ::getCurrentEpochMilli
         val aspspName: String,
         val aspspCountry: String,
         val psuType: String,
+    )
+
+    data class TransactionsCallRecord(
+        val accountIds: List<Long>?,
+        val dateFrom: String?,
+        val dateTo: String?,
+        val status: String?,
+        val search: String?,
+        val cursor: String?,
+        val zone: String?,
     )
 
     override suspend fun login(username: String, password: String): LoginResult {

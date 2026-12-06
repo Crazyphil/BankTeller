@@ -148,6 +148,16 @@ class AddBankChainE2ETest {
                 )
         }
 
+        /** The engine now fetches transactions within every run — keep it hermetic. */
+        override suspend fun getTransactions(
+            accountUid: String,
+            dateFrom: String?,
+            dateTo: String?,
+            transactionStatus: String?,
+            strategy: String?,
+            psuHeaders: PsuHeaders?,
+        ): TransactionsResult = TransactionsResult.Ok(emptyList())
+
         override suspend fun verifyApplication() = ApplicationVerificationResult.Success(active = true)
     }
 

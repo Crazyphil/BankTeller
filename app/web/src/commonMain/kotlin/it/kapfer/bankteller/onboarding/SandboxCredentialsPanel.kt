@@ -1,5 +1,7 @@
 package it.kapfer.bankteller.onboarding
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -138,6 +140,29 @@ internal fun SandboxCredentialsPanel(
     val variant = sandboxCredentialsVariant(bank)
     if (variant == SandboxCredentialsVariant.NONE) return
 
+    SandboxCredentialsCardFrame(modifier) {
+        SandboxCredentialsContent(
+            bank = bank,
+            variant = variant,
+            showAutoOpenNote = showAutoOpenNote,
+            showPopOut = showPopOut,
+        )
+    }
+}
+
+/**
+ * Shared container frame for every state of the AuthProgress sandbox panel
+ * (design D10): the `OutlinedCard` (surfaceContainer, 1dp hairline, medium
+ * corners) stays UNCHANGED while only its inner content crossfades between
+ * the loading placeholder, the credentials panel, and the catalog-failure
+ * card. Keeping the frame outside the crossfade is what gives the panel
+ * "container continuity" — the card never blinks or re-lays-out on arrival.
+ */
+@Composable
+private fun SandboxCredentialsCardFrame(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     OutlinedCard(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -146,67 +171,182 @@ internal fun SandboxCredentialsPanel(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
         ),
     ) {
-        Column(
-            modifier = Modifier.padding(Dimens.md),
-            verticalArrangement = Arrangement.spacedBy(Dimens.sm),
+        content()
+    }
+}
+
+/**
+ * The credentials/access panel body (header, ledger, auto-open note, docs
+ * footer) rendered inside [SandboxCredentialsCardFrame]. Extracted from the
+ * public [SandboxCredentialsPanel] so the panel slot can crossfade this
+ * content in place of its loading/failure siblings within the same frame.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SandboxCredentialsContent(
+    bank: Aspssp,
+    variant: SandboxCredentialsVariant,
+    showAutoOpenNote: Boolean,
+    showPopOut: Boolean,
+) {
+    Column(
+        modifier = Modifier.padding(Dimens.md),
+        verticalArrangement = Arrangement.spacedBy(Dimens.sm),
+    ) {
+        // Header: eyebrow + Pop out affordance (wizard placements only —
+        // hidden in the popup AND on the credential-less variant, spec:
+        // its popup content would repeat the panel — a no-op affordance
+        // is worse than a small asymmetry).
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Header: eyebrow + Pop out affordance (wizard placements only —
-            // hidden in the popup AND on the credential-less variant, spec:
-            // its popup content would repeat the panel — a no-op affordance
-            // is worse than a small asymmetry).
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (variant == SandboxCredentialsVariant.CREDENTIALS) {
-                        "SANDBOX TEST CREDENTIALS"
-                    } else {
-                        "SANDBOX ACCESS"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    // Two-state brass: eyebrow text → bronze.
-                    color = LocalBankTellerColors.current.brassText,
-                    modifier = Modifier.weight(1f),
-                )
-                if (showPopOut && variant == SandboxCredentialsVariant.CREDENTIALS) {
-                    PopOutButton(bank = bank)
-                }
-            }
-
-            if (variant == SandboxCredentialsVariant.CREDENTIALS) {
-                Text(
-                    text = "Use these test credentials at the bank's login page.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                CredentialLedger(bank = bank)
-            } else {
-                Text(
-                    text = "This bank does not require test credentials. " +
-                            "Follow the prompts on the bank's sandbox page to approve access.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            // Footer: auto-open note (AuthProgress placement, credential-
-            // carrying banks ONLY — spec: credential-less banks skip the
-            // auto-open entirely, so the note would lie) ABOVE the hairline
-            // divider, docs link after it.
-            if (showAutoOpenNote && variant == SandboxCredentialsVariant.CREDENTIALS) {
-                Text(
-                    text = "Credentials will open in a separate window when you continue.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+            Text(
+                text = if (variant == SandboxCredentialsVariant.CREDENTIALS) {
+                    "SANDBOX TEST CREDENTIALS"
+                } else {
+                    "SANDBOX ACCESS"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                // Two-state brass: eyebrow text → bronze.
+                color = LocalBankTellerColors.current.brassText,
+                modifier = Modifier.weight(1f),
             )
-            DocsLink()
+            if (showPopOut && variant == SandboxCredentialsVariant.CREDENTIALS) {
+                PopOutButton(bank = bank)
+            }
         }
+
+        if (variant == SandboxCredentialsVariant.CREDENTIALS) {
+            Text(
+                text = "Use these test credentials at the bank's login page.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            CredentialLedger(bank = bank)
+        } else {
+            Text(
+                text = "This bank does not require test credentials. " +
+                        "Follow the prompts on the bank's sandbox page to approve access.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        // Footer: auto-open note (AuthProgress placement, credential-
+        // carrying banks ONLY — spec: credential-less banks skip the
+        // auto-open entirely, so the note would lie) ABOVE the hairline
+        // divider, docs link after it.
+        if (showAutoOpenNote && variant == SandboxCredentialsVariant.CREDENTIALS) {
+            Text(
+                text = "Credentials will open in a separate window when you continue.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+        )
+        DocsLink()
+    }
+}
+
+/** Which inner content the AuthProgress sandbox panel slot shows (design D10). */
+private enum class SandboxPanelSlotState {
+    /** Sandbox bank resolved — the credentials/access panel. */
+    CREDENTIALS,
+
+    /** Catalog Error or the bank resolved to null — the honest failure card. */
+    FAILURE,
+}
+
+/**
+ * AuthProgress sandbox panel SLOT (design D10 revision 2): while the ASPSP
+ * catalog is still in flight and the sandbox bank cannot yet be resolved the
+ * slot renders NOTHING — the wait feedback lives in the forward button (the
+ * first revision's placeholder card was withdrawn after review). Once the bank
+ * resolves it renders the credentials/access panel; on catalog error (or a bank
+ * resolving to null) it renders the honest failure card. Both content states
+ * share the same card frame; the inner content crossfades (~200ms).
+ *
+ * A resolved bank that carries nothing to show (variant NONE — not configured
+ * for sandbox) renders no card at all, preserving the pre-D10 behavior.
+ */
+@Composable
+internal fun SandboxCredentialsPanelSlot(
+    bank: Aspssp?,
+    catalogLoading: Boolean,
+    showAutoOpenNote: Boolean,
+    modifier: Modifier = Modifier,
+    showPopOut: Boolean = true,
+) {
+    val variant = bank?.let { sandboxCredentialsVariant(it) }
+    // Catalog flight + unresolved bank: the wait lives in the button — nothing
+    // here. A resolved bank with nothing to show also renders no card.
+    if (bank == null && catalogLoading) return
+    if (bank != null && variant == SandboxCredentialsVariant.NONE) return
+
+    val state = if (bank == null) {
+        SandboxPanelSlotState.FAILURE
+    } else {
+        SandboxPanelSlotState.CREDENTIALS
+    }
+
+    SandboxCredentialsCardFrame(modifier) {
+        Crossfade(
+            targetState = state,
+            animationSpec = tween(durationMillis = 200),
+            label = "sandboxCredentialsPanelSlot",
+        ) { target ->
+            when (target) {
+                SandboxPanelSlotState.CREDENTIALS -> {
+                    val resolvedBank = bank
+                    val resolvedVariant = variant
+                    if (resolvedBank != null && resolvedVariant != null) {
+                        SandboxCredentialsContent(
+                            bank = resolvedBank,
+                            variant = resolvedVariant,
+                            showAutoOpenNote = showAutoOpenNote,
+                            showPopOut = showPopOut,
+                        )
+                    }
+                }
+                SandboxPanelSlotState.FAILURE -> SandboxPanelFailureContent()
+            }
+        }
+    }
+}
+
+/**
+ * Catalog-failure body for [SandboxCredentialsPanelSlot] (design D10): the
+ * catalog errored or the sandbox bank resolved to null. Honest copy plus the
+ * existing sandbox docs link — the manual path that keeps the step operable.
+ * The forward button enables ungated in this state (the failure card carries
+ * the caveat; the enabled button needs no spinner and no tooltip).
+ */
+@Composable
+private fun SandboxPanelFailureContent() {
+    Column(
+        modifier = Modifier.padding(Dimens.md),
+        verticalArrangement = Arrangement.spacedBy(Dimens.sm),
+    ) {
+        Text(
+            text = "SANDBOX ACCESS",
+            style = MaterialTheme.typography.labelSmall,
+            color = LocalBankTellerColors.current.brassText,
+        )
+        Text(
+            text = "Sandbox test credentials could not be loaded. " +
+                    "You can view test credentials directly in the Enable Banking documentation.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+        )
+        DocsLink()
     }
 }
 

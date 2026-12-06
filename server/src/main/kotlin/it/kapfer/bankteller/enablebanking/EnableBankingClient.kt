@@ -6,6 +6,7 @@ import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -135,14 +136,41 @@ data class PsuHeaders(
          * remote host can surface as a non-literal (host header, zone-scoped
          * or mapped form) — sanitize strictly and return null (header omitted)
          * for anything that is not a plain IP literal.
+         *
+         * IPv4-mapped IPv6 (`::ffff:127.0.0.1`) is NORMALIZED to its embedded
+         * IPv4 literal: an accepted-on-IPv6-socket IPv4 peer surfaces in the
+         * mapped form (podman/Docker bridge port forwarding does this
+         * intermittently per connection), and it is unambiguously the same
+         * address — rejecting it omits the header entirely and EB answers
+         * 422 "PSU header psu-ip-address is not provided" (observed on
+         * container deployments: some initial imports succeed, some fail
+         * identically, keyed only by which socket family the connection
+         * landed on).
          */
         fun sanitizeIpAddress(ip: String?): String? {
             if (ip.isNullOrBlank()) return null
-            val trimmed = ip.trim().removePrefix("[").removeSuffix("]")
+            var trimmed = ip.trim().removePrefix("[").removeSuffix("]")
+            // IPv4-mapped IPv6, dotted form (::ffff:a.b.c.d): extract the
+            // embedded IPv4 and continue validation on it. The prefix
+            // occupies indices 0..6, so a mapped literal carries NO
+            // further colons after it — indexOf(':', 7) must be -1 (the
+            // embedded dotted quad itself has none).
+            if (trimmed.length > 7 && trimmed.startsWith("::ffff:") &&
+                trimmed.indexOf(':', 7) == -1
+            ) {
+                val embedded = trimmed.removePrefix("::ffff:")
+                if (ipv4Regex.matchEntire(embedded) != null) {
+                    trimmed = embedded
+                }
+            }
             val v4 = ipv4Regex.matchEntire(trimmed)
             if (v4 != null && v4.groupValues.drop(1).all { it.toInt() in 0..255 }) return trimmed
             // Pragmatic IPv6 literal check: only hex digits and colons, at
-            // least two colon groups, at most one "::" run.
+            // least two colon groups, at most one "::" run, and never a
+            // dangling single colon at either end (a valid literal ends in
+            // a hex group or a "::" compression run, never a lone ":").
+            if (trimmed.endsWith(":") && !trimmed.endsWith("::")) return null
+            if (trimmed.startsWith(":") && !trimmed.startsWith("::")) return null
             if (trimmed.contains(':') && ipv6Regex.matchEntire(trimmed) != null) {
                 val doubleColon = trimmed.split("::").size - 1
                 if (trimmed.count { it == ':' } >= 2 && doubleColon <= 1) return trimmed
@@ -184,6 +212,168 @@ sealed class BalancesResult {
 /** Wrapper for the `GET /accounts/{uid}/balances` response: `{"balances": [...]}`. */
 @Serializable
 private data class BalancesResponse(val balances: List<BalanceEntry> = emptyList())
+
+// --- Transaction fetching public types (spec: enable-banking-client) ---
+
+/**
+ * Amount with currency as used by `transaction_amount` and
+ * `balance_after_transaction`. `amount` is kept as the raw signed string from
+ * the wire — the client never normalizes it (sign/indicator reconciliation is
+ * a persistence-layer concern, design D8).
+ */
+@Serializable
+data class TransactionAmount(
+    val currency: String? = null,
+    val amount: String? = null,
+)
+
+/** Party identification on a transaction (`creditor` / `debtor`); only the name is captured. */
+@Serializable
+data class TransactionParty(
+    val name: String? = null,
+)
+
+/**
+ * Account identification on a transaction (`creditor_account` / `debtor_account`):
+ * the IBAN plus, where the ASPSP provides one, the non-IBAN [other] identifier
+ * (record-everything capture, design D9).
+ */
+@Serializable
+data class TransactionAccount(
+    val iban: String? = null,
+    val other: OtherAccountIdentification? = null,
+)
+
+/**
+ * The non-IBAN account identifier on a transaction's `creditor_account` /
+ * `debtor_account` (EB's `AccountIdentification.other`, a `GenericIdentification`).
+ *
+ * Captured under the record-everything policy (design D9): it is the reliable
+ * counterparty account identity for accounts where an IBAN cannot identify the
+ * account. Only `identification` and `scheme_name` are parsed — EB's optional
+ * `issuer` member is deliberately not captured (no consumer), and unknown
+ * members are ignored per the tolerant-parsing convention.
+ */
+@Serializable
+data class OtherAccountIdentification(
+    val identification: String? = null,
+    @SerialName("scheme_name")
+    val schemeName: String? = null,
+)
+
+/**
+ * `exchange_rate` on a transaction (EB `ExchangeRate`): the currency-exchange
+ * context a bank attaches to a cross-currency transaction.
+ *
+ * EB's OpenAPI serializes this as an OBJECT, not a bare rate scalar — the rate
+ * itself is `{"unit_currency": ..., "exchange_rate": "<string>", ...}` — so it
+ * is modeled as the nested wire type (the [BankTransactionCode] precedent). The
+ * rate factor is kept as the raw wire STRING, never parsed to a decimal here
+ * (same no-interpretation rule as [TransactionAmount.amount]); [unitCurrency]
+ * supplies the currency the factor is expressed in.
+ *
+ * Record-everything capture (design D9): stored for the future automation
+ * engine, never surfaced in the API payload or UI.
+ */
+@Serializable
+data class TransactionExchangeRate(
+    @SerialName("unit_currency")
+    val unitCurrency: String? = null,
+    /** The conversion factor as the raw wire string (`1 unitCurrency = exchangeRate <amount currency>`). */
+    @SerialName("exchange_rate")
+    val exchangeRate: String? = null,
+    @SerialName("rate_type")
+    val rateType: String? = null,
+    @SerialName("contract_identification")
+    val contractIdentification: String? = null,
+    @SerialName("instructed_amount")
+    val instructedAmount: TransactionAmount? = null,
+)
+
+/**
+ * `bank_transaction_code` per EB's OpenAPI `BankTransactionCode` object
+ * (`description`, `code`, `sub_code`). EB's API emits this object shape; a
+ * plain string would be a schema drift that fails the page (tolerant parsing
+ * here covers unknown fields, per the established convention).
+ */
+@Serializable
+data class BankTransactionCode(
+    val description: String? = null,
+    val code: String? = null,
+    @SerialName("sub_code")
+    val subCode: String? = null,
+)
+
+/**
+ * A single transaction from `GET /accounts/{uid}/transactions` (EB OpenAPI
+ * `Transaction`). All fields are parsed verbatim; unknown fields are ignored
+ * (tolerant parsing, the established client convention). The client performs
+ * no sorting, deduplication or interpretation — ordering is unspecified by the
+ * API and belongs to the sync engine.
+ */
+@Serializable
+data class TransactionResource(
+    val status: String? = null,
+    @SerialName("transaction_amount")
+    val transactionAmount: TransactionAmount? = null,
+    @SerialName("credit_debit_indicator")
+    val creditDebitIndicator: String? = null,
+    @SerialName("entry_reference")
+    val entryReference: String? = null,
+    @SerialName("booking_date")
+    val bookingDate: String? = null,
+    @SerialName("value_date")
+    val valueDate: String? = null,
+    @SerialName("transaction_date")
+    val transactionDate: String? = null,
+    val creditor: TransactionParty? = null,
+    val debtor: TransactionParty? = null,
+    @SerialName("creditor_account")
+    val creditorAccount: TransactionAccount? = null,
+    @SerialName("debtor_account")
+    val debtorAccount: TransactionAccount? = null,
+    @SerialName("remittance_information")
+    val remittanceInformation: List<String> = emptyList(),
+    @SerialName("balance_after_transaction")
+    val balanceAfterTransaction: TransactionAmount? = null,
+    @SerialName("bank_transaction_code")
+    val bankTransactionCode: BankTransactionCode? = null,
+    // --- Record-everything capture fields (design D9): parsed and stored, never
+    // surfaced in the API payload or UI. All nullable — banks populate them unevenly.
+    /** Merchant category code conforming to ISO 18245. */
+    @SerialName("merchant_category_code")
+    val merchantCategoryCode: String? = null,
+    /** Structured payment reference (e.g. an ISO 11649 RF reference); [referenceNumberSchema] names the scheme. */
+    @SerialName("reference_number")
+    val referenceNumber: String? = null,
+    /** The reference scheme (`INTL`, `SDDM`, `BERF`, `SEBG`, `NORF`, `FIRF`) for [referenceNumber]. */
+    @SerialName("reference_number_schema")
+    val referenceNumberSchema: String? = null,
+    /** Currency-exchange context of a cross-currency transaction (nullable — single-currency entries carry none). */
+    @SerialName("exchange_rate")
+    val exchangeRate: TransactionExchangeRate? = null,
+    /** Free-form internal note made by the PSU, when the ASPSP exposes one. */
+    val note: String? = null,
+)
+
+/**
+ * Result of a fully paginated transactions fetch. [transactions] accumulates
+ * every page in wire order (empty pages contribute nothing); the fetch
+ * completes only when the API returns a null continuation key, so an `Ok`
+ * always means the whole series was walked.
+ */
+sealed class TransactionsResult {
+    data class Ok(val transactions: List<TransactionResource>) : TransactionsResult()
+    data class Error(val statusCode: Int?, val errorCode: String?, val message: String) : TransactionsResult()
+}
+
+/** Wrapper for a `GET /accounts/{uid}/transactions` page: `{"transactions": [...], "continuation_key": ...}`. */
+@Serializable
+private data class TransactionsResponse(
+    val transactions: List<TransactionResource> = emptyList(),
+    @SerialName("continuation_key")
+    val continuationKey: String? = null,
+)
 
 /**
  * Session status from `GET /sessions/{id}` — only the fields the sync engine needs.
@@ -301,6 +491,15 @@ private fun ebAuthPlugin(credentialProvider: EnableBankingCredentialProvider) =
             }
         }
     }
+
+/**
+ * Safety cap on the continuation-key page walk in [getTransactions]. At EB's
+ * page sizes this is far beyond any real account history, so a productive
+ * fetch never reaches it; a stuck/non-null key (a buggy or hostile API) fails
+ * the fetch with the client's existing error pattern instead of looping
+ * forever and holding the sync engine's run mutex indefinitely.
+ */
+private const val MAX_TRANSACTION_PAGES = 100
 
 open class EnableBankingClient(
     private val credentialProvider: EnableBankingCredentialProvider,
@@ -505,6 +704,91 @@ open class EnableBankingClient(
             }
         } catch (e: Exception) {
             BalancesResult.Error(statusCode = null, errorCode = null, message = e.message ?: "Unknown error")
+        }
+    }
+
+    /**
+     * Fetches an account's transactions — `GET /accounts/{accountUid}/transactions`
+     * — walking every continuation page and returning the accumulated entries.
+     *
+     * Query parameters (all optional; only non-null values are sent):
+     *  - [dateFrom] / [dateTo] — inclusive UTC dates (`YYYY-MM-DD`). [dateTo] is
+     *    only ever sent together with [dateFrom] (the API rejects
+     *    `DATE_TO_WITHOUT_DATE_FROM`); a [dateTo] without [dateFrom] is dropped.
+     *  - [transactionStatus] — single-status filter: `BOOK`, `CNCL`, `HOLD`,
+     *    `OTHR`, `PDNG`, `RJCT` or `SCHD`.
+     *  - [strategy] — `default` or `longest` (EB's fetch strategy).
+     *
+     * PSU-headers mirror [getBalances] exactly: when [psuHeaders] is present the
+     * `Psu-Ip-Address`/`Psu-User-Agent` pair is sent (individually omitted only
+     * when its value is null); without a PSU context no PSU headers are sent.
+     * The extended EB header set is deliberately not sent.
+     *
+     * Pagination: while the response carries a non-null `continuation_key`, the
+     * request is re-issued with the identical date/status/strategy parameters
+     * plus the returned key, until a null key terminates the walk. An empty
+     * page with a non-null key still continues. The walk is bounded by
+     * [MAX_TRANSACTION_PAGES]: a key that stays non-null beyond the cap fails
+     * the fetch with [TransactionsResult.Error] rather than looping forever
+     * (a stuck key would otherwise hold the sync engine's run mutex).
+     *
+     * Errors map through the established sealed-result pattern; the
+     * transactions-specific codes (`WRONG_TRANSACTIONS_PERIOD`,
+     * `DATE_TO_WITHOUT_DATE_FROM`, `DATE_FROM_IN_FUTURE`, `WRONG_DATE_INTERVAL`,
+     * `WRONG_CONTINUATION_KEY`) surface verbatim as
+     * [TransactionsResult.Error.errorCode]. A failure on any page fails the
+     * whole fetch (no partial result is returned).
+     *
+     * The client does NOT sort, deduplicate or interpret the transactions.
+     */
+    open suspend fun getTransactions(
+        accountUid: String,
+        dateFrom: String? = null,
+        dateTo: String? = null,
+        transactionStatus: String? = null,
+        strategy: String? = null,
+        psuHeaders: PsuHeaders? = null,
+    ): TransactionsResult {
+        return try {
+            val accumulated = mutableListOf<TransactionResource>()
+            var continuationKey: String? = null
+            var pagesFetched = 0
+            do {
+                // Guard BEFORE issuing the next request: a key that is still
+                // non-null after MAX_TRANSACTION_PAGES pages means the API is
+                // not terminating the walk. Fail with the established error
+                // shape instead of looping (and holding the run mutex) forever.
+                if (pagesFetched >= MAX_TRANSACTION_PAGES) {
+                    return TransactionsResult.Error(
+                        statusCode = null,
+                        errorCode = null,
+                        message = "Transactions pagination exceeded the $MAX_TRANSACTION_PAGES-page safety cap " +
+                            "for account $accountUid (continuation key still present)",
+                    )
+                }
+                pagesFetched++
+                val response = client.get("https://api.enablebanking.com/accounts/$accountUid/transactions") {
+                    dateFrom?.let { parameter("date_from", it) }
+                    // date_to without date_from is rejected by the API — never send it.
+                    if (dateFrom != null) dateTo?.let { parameter("date_to", it) }
+                    transactionStatus?.let { parameter("transaction_status", it) }
+                    strategy?.let { parameter("strategy", it) }
+                    continuationKey?.let { parameter("continuation_key", it) }
+                    psuHeaders?.ipAddress?.let { headers.append("Psu-Ip-Address", it) }
+                    psuHeaders?.userAgent?.let { headers.append("Psu-User-Agent", it) }
+                }
+                val body = response.bodyAsText()
+                if (!response.status.isSuccess()) {
+                    val (errorCode, message) = parseErrorBody(body, response.status.description)
+                    return TransactionsResult.Error(response.status.value, errorCode, message)
+                }
+                val parsed = json.decodeFromString<TransactionsResponse>(body)
+                accumulated += parsed.transactions
+                continuationKey = parsed.continuationKey
+            } while (continuationKey != null)
+            TransactionsResult.Ok(accumulated)
+        } catch (e: Exception) {
+            TransactionsResult.Error(statusCode = null, errorCode = null, message = e.message ?: "Unknown error")
         }
     }
 
