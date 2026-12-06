@@ -438,10 +438,14 @@ private fun SettingsSectionList(
                     .fillMaxSize()
                     .verticalScroll(panelScrollState),
             ) {
-                // Screen-title class (§2.2): the surface's title through
-                // the shared component. The section headers below stay
-                // section headers (Inter titleLarge in their header-row
+                // Standardized page structure (review-pass ruling): the
+                // compact drill's title block composes through
+                // TopLevelPage — the same shared top inset + md
+                // title-to-content contract as the dashboard and
+                // Transactions. The section rows below stay section
+                // headers (Inter titleLarge in their header-row
                 // pattern) — a distinct class, deliberate hierarchy.
+                Spacer(modifier = Modifier.height(Dimens.md))
                 ScreenTitle("Settings")
                 Spacer(modifier = Modifier.height(Dimens.md))
                 settingsSections.forEach { section ->

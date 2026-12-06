@@ -134,7 +134,7 @@ import it.kapfer.bankteller.ui.components.dashboardTab
 import it.kapfer.bankteller.ui.components.diagnosticTooltipOpenState
 import it.kapfer.bankteller.ui.components.semantics.StatusText
 import it.kapfer.bankteller.ui.components.semantics.collectionInfo
-import it.kapfer.bankteller.ui.components.ScreenTitle
+import it.kapfer.bankteller.ui.components.TopLevelPage
 import it.kapfer.bankteller.ui.components.semantics.semanticIconAction
 import it.kapfer.bankteller.ui.components.settingsTab
 import it.kapfer.bankteller.ui.components.transactionsTab
@@ -475,44 +475,40 @@ fun TransactionsScreen(viewModel: AppViewModel) {
             val isCompact = maxWidth < 480.dp
 
             Box(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = Dimens.screenPadding),
+                // Standardized page structure (review-pass ruling): the
+                // title block and content compose through TopLevelPage —
+                // the shared top inset + md title-to-content contract,
+                // identical to the dashboard's (the former hand-composed
+                // padding stack and double horizontal padding retire).
+                TopLevelPage(
+                    title = "Transactions",
+                    modifier = Modifier.fillMaxSize(),
                 ) {
-                    Spacer(modifier = Modifier.height(Dimens.md))
-
-                    // Header block: ScreenTitle (screen-title class) + metadata line
-                    Column {
-                        ScreenTitle("Transactions")
-                        Spacer(modifier = Modifier.height(4.dp))
-                        if (showUpdating) {
-                            // Dashboard metadata-strip convention (§6.1.2): the
-                            // quiet brass inline indicator beside the status line —
-                            // never a spinner over the rows.
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Dimens.sm),
-                            ) {
-                                WaitingIndicator.Inline()
-                                StatusText(
-                                    text = updatingText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        } else {
-                            val count = viewModel.transactionsTotalCount
-                            val countSuffix = if (count == 1L) "transaction" else "transactions"
+                    // Header block metadata line beneath the standardized title.
+                    if (showUpdating) {
+                        // Dashboard metadata-strip convention (§6.1.2): the
+                        // quiet brass inline indicator beside the status line —
+                        // never a spinner over the rows.
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Dimens.sm),
+                        ) {
+                            WaitingIndicator.Inline()
                             StatusText(
-                                text = "$count $countSuffix",
+                                text = updatingText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    } else {
+                        val count = viewModel.transactionsTotalCount
+                        val countSuffix = if (count == 1L) "transaction" else "transactions"
+                        StatusText(
+                            text = "$count $countSuffix",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-
-                    Spacer(modifier = Modifier.height(Dimens.md))
 
                     if (noAccountsConnected) {
                         // (a) No banks connected: Tier-4 info box, direct action.

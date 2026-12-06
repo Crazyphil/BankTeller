@@ -100,7 +100,7 @@ import it.kapfer.bankteller.ui.components.ScreenShell
 import it.kapfer.bankteller.ui.components.WaitingIndicator
 import it.kapfer.bankteller.ui.components.semantics.StatusText
 import it.kapfer.bankteller.ui.components.semantics.collectionInfo
-import it.kapfer.bankteller.ui.components.ScreenTitle
+import it.kapfer.bankteller.ui.components.TopLevelPage
 import it.kapfer.bankteller.ui.components.semantics.semanticIconAction
 import it.kapfer.bankteller.ui.components.BrandedTopBar
 import it.kapfer.bankteller.ui.components.ThemeToggle
@@ -195,10 +195,29 @@ fun DashboardScreen(viewModel: AppViewModel) {
             )
         },
     ) {
+        // Standardized page structure (review-pass ruling): the title
+        // block and content compose through TopLevelPage — the shared
+        // top inset + screenPadding horizontal + md title-to-content
+        // contract, identical on every top-level surface. Wraps (no
+        // fillMaxSize) so the shell's scrollable zone scrolls it.
+        TopLevelPage(title = "Dashboard") {
+            DashboardBody(viewModel)
+        }
+    }
+}
+
+/**
+ * The dashboard's content flow beneath the standardized title block.
+ * Branch keys and treatment compositions are unchanged from the
+ * pre-standardization body — only the title block moved into
+ * [TopLevelPage].
+ */
+@Composable
+private fun DashboardBody(viewModel: AppViewModel) {
         // Wizard initial-import step (spec: wizard-initial-import; task
         // 11.11's confinement ruling): transient client state — the
         // resolver returned dashboard with the one-shot signal consumed.
-        // CONFINED to the content zone: the greeting renders above it
+        // CONFINED to the content zone: the title renders above it
         // (mirroring the standing empty state's structure — the zone is
         // the user's dashboard, never a detached blank canvas), the tab
         // bar stays live, and the step's state persists across tab-away
@@ -208,14 +227,11 @@ fun DashboardScreen(viewModel: AppViewModel) {
         // dashboard" / "Connect another bank" (no gating: the connection
         // is stored regardless).
         if (viewModel.importInProgress || viewModel.importFailed || viewModel.zeroAccountNoticeBank != null) {
-            Greeting(viewModel.username)
             ImportStep(viewModel)
-            return@ScreenShell
+            return
         }
 
         val data = viewModel.accountsData
-
-        Greeting(viewModel.username)
 
         // Auth-failure notice (tasks 7.5/9.5): the one-shot authError/
         // authErrorKind signals surface here as a kind-based DecisionBox
@@ -235,7 +251,7 @@ fun DashboardScreen(viewModel: AppViewModel) {
         if (data == null) {
             // First fetch still in flight — quiet zone wait, no fake numbers.
             WaitingIndicator.Zone()
-            return@ScreenShell
+            return
         }
 
         val banks = data.banks
@@ -266,7 +282,7 @@ fun DashboardScreen(viewModel: AppViewModel) {
                 Spacer(modifier = Modifier.height(Dimens.lg))
                 ActionButton(onClick = { viewModel.startAddBankFlow() }, label = "Connect a bank")
             }
-            return@ScreenShell
+            return
         }
 
         HeroTotal(
@@ -298,7 +314,6 @@ fun DashboardScreen(viewModel: AppViewModel) {
         // entry surface all along).
         MissingAccountsDialog(viewModel)
     }
-}
 
 // ---------------------------------------------------------------
 // Missing-accounts dialog (bank-connection-management D8/D14)
