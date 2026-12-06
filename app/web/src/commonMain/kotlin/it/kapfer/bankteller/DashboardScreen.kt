@@ -285,14 +285,26 @@ private fun DashboardBody(viewModel: AppViewModel) {
             return
         }
 
-        HeroTotal(
-            banks,
-            syncing = viewModel.refreshRequested || viewModel.accountsData?.syncInProgress == true,
-        )
+        // Hero block (spec: account-overview — the dashboard's visual
+        // anchor): the hero total and the metadata strip keep their
+        // established CENTERED composition beneath the left-aligned
+        // screen title — the shell's content zone previously centered
+        // them; with the standardized Start-aligned page column, the
+        // centering is explicit here (the title block's page-structure
+        // contract governs the TITLE, not the hero beneath).
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            HeroTotal(
+                banks,
+                syncing = viewModel.refreshRequested || viewModel.accountsData?.syncInProgress == true,
+            )
 
-        Spacer(modifier = Modifier.height(Dimens.md))
+            Spacer(modifier = Modifier.height(Dimens.md))
 
-        MetadataStrip(viewModel, banks)
+            MetadataStrip(viewModel, banks)
+        }
 
         // Consent health notice (bank-scoped, 7-day threshold): top-level
         // DecisionBox only when a bank is within the threshold or

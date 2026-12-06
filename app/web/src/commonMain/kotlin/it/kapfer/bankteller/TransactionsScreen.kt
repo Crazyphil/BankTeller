@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -509,6 +510,11 @@ fun TransactionsScreen(viewModel: AppViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+
+                    // The status line's breathing room to the pinned filter
+                    // deck beneath (the pre-standardization rhythm: md —
+                    // without it the status text bleeds into the deck).
+                    Spacer(modifier = Modifier.height(Dimens.md))
 
                     if (noAccountsConnected) {
                         // (a) No banks connected: Tier-4 info box, direct action.
@@ -1914,6 +1920,15 @@ fun TimelineSectionHeader(
  * (`labelSmall` mono), never combined across currencies. Pure-local views
  * render every figure in `onSurfaceVariant` (the archived-record convention);
  * a mixed working set carries the info glyph with its persistent tooltip.
+ *
+ * Figure/code split (the dashboard hero's decimal-alignment convention,
+ * task 13.7): the figures and the ISO codes render as SEPARATE elements —
+ * the figure column right-aligned inside a measured IntrinsicSize.Min
+ * block (its width IS the widest figure), so every row's decimal
+ * separator lands in the same column and magnitudes compare at a glance
+ * (the ISK row's zero-fraction figure no longer pushes the others out of
+ * line — codes are labels, never width-shifting the figure alignment);
+ * the codes trail as a second column beside their rows.
  */
 @Composable
 private fun RunningBalanceFigures(result: TransactionsLogic.RunningBalanceResult) {
@@ -1926,16 +1941,19 @@ private fun RunningBalanceFigures(result: TransactionsLogic.RunningBalanceResult
     } else {
         colorScheme.onSurface
     }
+    val ordered = result.balances.entries.sortedBy { it.key }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Dimens.sm),
     ) {
-        Column(horizontalAlignment = Alignment.End) {
-            result.balances.entries
-                .sortedBy { it.key }
-                .forEach { (currency, amount) ->
+        Row(verticalAlignment = Alignment.Top) {
+            Column(
+                modifier = Modifier.width(IntrinsicSize.Min),
+                horizontalAlignment = Alignment.End,
+            ) {
+                ordered.forEach { (currency, amount) ->
                     Text(
-                        text = TransactionsLogic.formatRunningBalanceLine(amount, currency, localeTag),
+                        text = formatAmountNumberForLocale(amount.toString(), currency, localeTag),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = FontFamily.Monospace,
                         ),
@@ -1943,6 +1961,20 @@ private fun RunningBalanceFigures(result: TransactionsLogic.RunningBalanceResult
                         maxLines = 1,
                     )
                 }
+            }
+            Column {
+                ordered.forEach { (currency, _) ->
+                    Text(
+                        text = currency,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = figureColor,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = Dimens.xs),
+                    )
+                }
+            }
         }
         if (TransactionsLogic.shouldShowMixedSetGlyph(result)) {
             MixedSetInfoGlyph(localCopyBalances = result.localCopyBalances)
