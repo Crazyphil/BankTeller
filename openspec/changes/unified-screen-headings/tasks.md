@@ -1,0 +1,26 @@
+# Tasks
+
+## 1. Component and design language
+
+- [ ] 1.1 Create the `ScreenTitle` composable in `ui/components/ScreenTitle.kt`: applies Fraunces `headlineMedium` Bold, left-aligned, `onBackground`, plus the `screenHeading` semantics, taking only the title string (no styling parameters). KDoc cites the design-language heading-class section. Verify: the component compiles; a direct composition in a test screen renders the class treatment and announces heading semantics.
+- [ ] 1.2 Add the heading-classes section to DESIGN-LANGUAGE.md §2.2 (screen title: Fraunces headlineMedium Bold left via `ScreenTitle`; section header: Inter titleLarge in its header-row pattern; no third class; no mixing; the note that typography roles alone do not determine a heading's treatment; the class's explicit non-members — the login/callback brand wordmark per §6.4 and the legal pages' headlineLarge letterhead exception per §6.5) and amend the sections pinning retired or scoped treatments: §5's wizard title annotation ("headlineMedium, primary" → renders through `ScreenTitle`, the screen-title class), §6.4's lockup table (a scoping note: the wordmark is brand chrome, not a screen title — the heading-classes system does not govern it), §6.5's legal title (a scoping note: the documented letterhead exception of the screen-title class), and §2.2's Fraunces role phrase (drop "ceremony titles" — the ceremony exception is retired). Verify: the sections exist and align with the deltas; grep finds no unamended "ceremony titles" or wizard "primary" title annotations.
+
+## 2. Call-site migration
+
+- [ ] 2.1 Migrate the dashboard greeting to `ScreenTitle` (retire the centered-ceremony treatment; the hero's own composition beneath is untouched). Verify: agent-driven check — the greeting renders left-aligned Bold Fraunces, identical in treatment to the Transactions title; the hero still renders its established composition.
+- [ ] 2.2 Migrate the Transactions screen title to `ScreenTitle` (no visual change expected — it already carries the class parameters; the migration is the consolidation). Verify: agent-driven check — treatment unchanged, composition now through the component.
+- [ ] 2.3 Migrate the wizard step titles: `WizardScaffold`'s `title` slot renders through `ScreenTitle` (retiring the `primary` color for titles per D4; eyebrow/one-liner unchanged). Verify: agent-driven wizard walkthrough — step titles render the unified class; the eyebrow stays brass uppercase; progress indicator keeps `primary`.
+- [ ] 2.4 Migrate the remaining screen-title `screenHeading` call sites — the sandbox credentials screen's bank identity header (classified a screen title per the ScreenTitle component requirement), and any Settings surface-level title — to `ScreenTitle`; sweep for direct `Text`+`screenHeading` compositions for SCREEN-LEVEL titles only (the grep is filtered: the login/callback brand wordmark, the legal document titles (the letterhead exception), and the Settings section headers are legitimate non-class compositions — the wordmark is scoped-out brand chrome, the letterhead is the documented size exception with its direct composition preserved, the section headers are their own class; do not "fix" any of them). Verify: grep finds no direct screen-title `Text`+`screenHeading` compositions outside `ScreenTitle` itself while the wordmark, letterhead, and section-header compositions remain; each migrated surface renders the unified treatment.
+
+## 3. Tests and verification
+
+- [ ] 3.1 Extend `SemanticsContractTest`: screen titles still announce heading semantics (unchanged contract) and the assertions now route through `ScreenTitle` (the surfaces' title nodes remain heading nodes). Verify: the JVM test suite passes with the extended assertions.
+- [ ] 3.2 Cross-surface visual consistency check: with the app running (container loop), compare the dashboard greeting, Transactions title, and a wizard step title side by side — same role, weight, alignment, and color; the Settings section header remains visibly the section-header class. Verify: manual/agent-driven pass on desktop width.
+
+## Manual verification
+
+- [ ] 4.1 Open the dashboard: the greeting reads as a screen title like every other surface — left-aligned, bold serif — and the hero balance beneath still reads as the surface's visual anchor.
+- [ ] 4.2 Switch between Dashboard, Transactions, and Settings: the three surfaces' titles feel like one system; the Settings "Bank connections" header still reads as a section inside the screen (smaller, sans-serif, with its action strip), not as a competing title.
+- [ ] 4.3 Walk through the bank-connection wizard: each step's title matches the app-wide title treatment; the eyebrow and one-liner above/below it still read as wizard chrome.
+- [ ] 4.4 Open the login page and the legal pages (Terms, Privacy): the login/callback "BankTeller" wordmark keeps its centered brand lockup (not a screen title), and the legal document titles keep their larger letterhead treatment (the documented exception) — neither changed, both still announcing as headings.
+- [ ] 4.5 With a screen reader's heading navigation (or the semantics tree): every screen title is still announced as a heading — the unification changed visuals, not structure.
