@@ -80,7 +80,7 @@ Three font families, each with a distinct role. All served as **variable fonts i
 
 | Family | Role | M3 Typography Mapping | Weights |
 |---|---|---|---|
-| **Fraunces Variable** | Display, headlines, ceremony titles, eyebrows | `displayLarge`–`displaySmall`, `headlineLarge`–`headlineSmall` | 400, 600, 700 |
+| **Fraunces Variable** | Display, headlines, eyebrows | `displayLarge`–`displaySmall`, `headlineLarge`–`headlineSmall` | 400, 600, 700 |
 | **Inter Variable** | Body text, UI labels, buttons, form text | `bodyLarge`–`bodySmall`, `labelLarge`–`labelSmall`, `titleLarge`–`titleSmall` | 400, 500, 600 |
 | **JetBrains Mono** | Financial figures, amounts, IBAN/BIC, code accents | *(custom — applied via `fontFamily` override)* | 400, 500, 600 |
 
@@ -91,6 +91,15 @@ Three font families, each with a distinct role. All served as **variable fonts i
 **Font loading**: Use `preloadFont()` (experimental, CMP 1.8.0+) to avoid FOUT on initial render. Add `<link rel="preload">` tags in `index.html` for critical fonts.
 
 **Financial figures**: Always mono, tabular figures (`fontFeatureSettings = "tnum"`), right-aligned in lists. Monetary numbers render in the user's locale format with the ISO currency code suffix (`1.234,56 EUR` for a German-locale user, `1,234.56 EUR` for English-UK) — locale currency symbols remain rejected. Internal values stay raw; only display formatting localizes (§1's regional-data guardrail).
+
+#### Heading classes
+
+The typography scale defines families and roles; it does not determine a heading's treatment. Which class a heading belongs to does. The app defines **exactly two heading classes** — there is no third class, and a heading never mixes classes (a section header never takes Fraunces; a screen title never takes Inter):
+
+1. **Screen title** — the primary title of a screen or autonomous surface (dashboard greeting, Transactions, Settings screen title, wizard step titles, the sandbox credentials screen's bank identity header): Fraunces via `headlineMedium` (28sp), `FontWeight.Bold`, **left-aligned**, `onBackground` — the leading element of the surface's content flow, followed by the surface's established spacing to the next block. No screen title is centered. Every class-member screen title renders through the shared `ScreenTitle` component (`ui/components/ScreenTitle.kt`) — the class treatment and the `screenHeading` semantics from one call, with no styling parameters (the class is the contract; a title needing different styling is a class change, not a parameter).
+2. **Section header** — the header row of a section inside a surface (Settings' "Bank connections" with its action strip, future sections): Inter via `titleLarge` (22sp, Normal weight) in its established header-row pattern (title + trailing actions in one row). A distinct class by design — the hierarchy between a screen and its sections — not drift.
+
+**Explicit non-members of the screen-title class** (user rulings): the login/callback "BankTeller" heading is the **brand wordmark** (§6.4's lockup — brand chrome, not a screen title; it keeps its centered lockup and is not governed by the heading-classes system), and the legal pages' document titles keep their Fraunces `headlineLarge` letterhead treatment (§6.5) as the class's one documented size exception (public letterhead surfaces; their direct composition is unchanged). Typographic role alone never determines a heading's treatment — class membership does.
 
 ### 2.3 Spacing
 
@@ -222,7 +231,10 @@ One scaffold for all multi-step flows (onboarding, bank linking, rule creation).
 ```
 ┌─────────────────────────────────────┐
 │ Eyebrow (displaySmall, brass, caps) │  ← "ADD A BANK · STEP 2 OF 3"
-│ Title (headlineMedium, primary)     │  ← "Connect your bank"
+│ Title (via ScreenTitle — the          │  ← "Connect your bank"
+│   screen-title class: Fraunces        │
+│   headlineMedium Bold, left,          │
+│   onBackground; §2.2)                 │
 │ One-liner (bodyMedium, 70% opacity) │  ← "Select your bank from the list"
 ├─────────────────────────────────────┤
 │                                     │
@@ -589,11 +601,13 @@ The app mark is the **Sovereign Ledger**: an open ledger book — brass double-r
 
 Branding is deliberately absent inside wizard step content — the wizard shell (§5) is its own identity; chrome-level branding lives in the top bar.
 
+**Scoping note (heading classes, §2.2)**: the wordmark is brand chrome, not a screen title — the login and callback "BankTeller" lockups keep their centered treatment and `screenHeading` semantics, and the heading-classes system does not govern them (an explicit non-member of the screen-title class).
+
 ### 6.5 Public Pages — the Sovereign Letterhead
 
 Unauthenticated screens (`/privacy`, `/terms`, `/enable-banking-callback`) form a coherent public family together with login: top-bar-less, centered, carrying the full brand lockup. They never get the `BrandedTopBar` — that would blur the line between the public face and the authenticated shell.
 
-- **Legal pages**: `ScreenShell(maxWidth = readingMaxWidth, scrollable = true)`. Letterhead (§6.4) on top, then Fraunces `headlineLarge` title, "Last updated" date in JetBrains Mono (`bodySmall`, 70% opacity), section headers Inter `titleMedium` with a 2dp `primary` left tick, body Inter `bodyLarge` at ~1.6 line-height, compact legal footer in JetBrains Mono `labelSmall`.
+- **Legal pages**: `ScreenShell(maxWidth = readingMaxWidth, scrollable = true)`. Letterhead (§6.4) on top, then Fraunces `headlineLarge` title, "Last updated" date in JetBrains Mono (`bodySmall`, 70% opacity), section headers Inter `titleMedium` with a 2dp `primary` left tick, body Inter `bodyLarge` at ~1.6 line-height, compact legal footer in JetBrains Mono `labelSmall`. **Scoping note (heading classes, §2.2)**: the legal document title's `headlineLarge` letterhead treatment is the ONE documented size exception of the screen-title class — public letterhead surfaces; its direct composition and `screenHeading` semantics are unchanged (it does not render through `ScreenTitle`).
 - **Callback**: brand lockup (login-style, 48dp) above a **status card** — `OutlinedCard`, hairline `outlineVariant`, brass double-rule across its top edge. Success = emerald status badge + `onSurface` headline + identifiers in Mono `bodySmall` + brass spinner during redirect; Error = danger badge + `danger` text + error detail in a Mono code block, no countdown.
 
 ---
