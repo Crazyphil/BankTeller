@@ -670,24 +670,13 @@ internal fun zeroAccountNoticeBody(): String =
 internal val importStepContinueToDashboardLabel = "Continue to dashboard"
 
 // ---------------------------------------------------------------
-// Greeting + hero total
+// Hero total
 // ---------------------------------------------------------------
-
-@Composable
-private fun Greeting(username: String) {
-    // Screen-title class (§2.2 heading classes): the greeting is a
-    // screen title like every other — ScreenTitle composes the class
-    // treatment (Fraunces headlineMedium Bold, left) and the
-    // screenHeading semantics in one call. The former centered
-    // ceremony treatment is retired ("unify everything").
-    ScreenTitle("Welcome, $username!")
-    Spacer(modifier = Modifier.height(Dimens.md))
-}
 
 /**
  * Hero total: tabular mono figures. Single currency → one total; mixed
- * currencies → grouped subtotals per currency (EUR first), never a
- * cross-currency total. Accounts without balance data are excluded from
+ * currencies → grouped subtotals per currency in alphabetical ISO-code
+ * order (the app-wide convention), never a cross-currency total. Accounts without balance data are excluded from
  * the numbers (never fake €0.00) — a bank set without any balance data
  * renders a quiet placeholder instead, partitioned on per-bank
  * `last_success_at` (task 8.16, spec: empty presentations): no
@@ -761,10 +750,14 @@ private fun HeroTotal(banks: List<BankData>, syncing: Boolean = false) {
             HeroFreshnessGlyph(heroFreshness(banks, syncInProgress = syncing))
         }
     } else {
-        // Mixed currencies: grouped subtotals, EUR first. The freshness
-        // indicator attaches to the AFFECTED subtotal rows only — never to
-        // fresh subtotals.
-        val ordered = byCurrency.entries.sortedBy { it.key != "EUR" }
+        // Mixed currencies: grouped subtotals, ordered alphabetically by
+        // ISO code — the app-wide convention (review-pass ruling: the
+        // EUR-first rule was a dashboard-local opinion; the Transactions
+        // running balance already sorts alphabetically, and two
+        // conventions for the same figures disagreed). The freshness
+        // indicator attaches to the AFFECTED subtotal rows only — never
+        // to fresh subtotals.
+        val ordered = byCurrency.entries.sortedBy { it.key }
         // Decimal-separator alignment (task 13.7, user finding — Word-
         // style tab alignment): the figures of all subtotal rows share a
         // COMMON RIGHT EDGE at the widest rendered amount, so the decimal
