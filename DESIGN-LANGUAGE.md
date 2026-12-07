@@ -132,7 +132,7 @@ Avatars and logos use `RoundedCornerShape(8 dp)` as the sole exception — they 
 |---|---|---|
 | `contentMaxWidth` | 720 dp | Reading-width container — all content centers within this |
 | `formMaxWidth` | 400 dp | Login and single-purpose forms within the container |
-| `readingMaxWidth` | 640 dp | Legal/letterhead pages (privacy, terms) — wider than forms, narrower than content |
+| `readingMaxWidth` | 600 dp | Legal/letterhead pages (privacy, terms) — wider than forms, narrower than content; the 60dp inset per side within the 720dp grid reads as a deliberate letterhead sheet (body text lands at the 62–68 characters-per-line reading sweet spot) |
 | `screenPadding` | 16 dp | Default screen edge padding (replaces current hardcoded 16.dp) |
 | `screenPaddingCompact` | 12 dp | Tablet breakpoint |
 | `screenPaddingMobile` | 8 dp | Mobile breakpoint |
@@ -595,7 +595,7 @@ The app mark is the **Sovereign Ledger**: an open ledger book — brass double-r
 | Surface | Lockup | Size |
 |---|---|---|
 | Login | Icon + wordmark (Fraunces `headlineMedium`), centered, above the form | 48 dp |
-| BrandedTopBar (dashboard, onboarding) | Icon + wordmark (`titleMedium`), left-aligned | 24 dp |
+| BrandedTopBar (dashboard, onboarding) | Icon + wordmark (Fraunces at the titleMedium scale — 16sp Medium), left-aligned | 24 dp |
 | Legal pages (privacy, terms) | Letterhead: icon + wordmark + brass double-rule hairline, top of reading column | 32 dp |
 | Callback | Same lockup as login, above the status card — shown in BOTH success and error states | 48 dp |
 
@@ -607,7 +607,7 @@ Branding is deliberately absent inside wizard step content — the wizard shell 
 
 Unauthenticated screens (`/privacy`, `/terms`, `/enable-banking-callback`) form a coherent public family together with login: top-bar-less, centered, carrying the full brand lockup. They never get the `BrandedTopBar` — that would blur the line between the public face and the authenticated shell.
 
-- **Legal pages**: `ScreenShell(maxWidth = readingMaxWidth, scrollable = true)`. Letterhead (§6.4) on top, then Fraunces `headlineLarge` title, "Last updated" date in JetBrains Mono (`bodySmall`, 70% opacity), section headers Inter `titleMedium` with a 2dp `primary` left tick, body Inter `bodyLarge` at ~1.6 line-height, compact legal footer in JetBrains Mono `labelSmall`. **Scoping note (heading classes, §2.2)**: the legal document title's `headlineLarge` letterhead treatment is the ONE documented size exception of the screen-title class — public letterhead surfaces; its direct composition and `screenHeading` semantics are unchanged (it does not render through `ScreenTitle`).
+- **Legal pages**: `ScreenShell(maxWidth = readingMaxWidth, scrollable = true)` — the 600dp letterhead sheet: the decisive 60dp inset per side within the shared 720dp grid reads as a deliberate document rather than drift, and Inter `bodyLarge` body text lands at the 62–68 characters-per-line reading sweet spot. Letterhead (§6.4) on top, then Fraunces `headlineLarge` title, "Last updated" date in JetBrains Mono (`bodySmall`, 70% opacity), section headers Inter `titleMedium` with a 2dp `primary` left tick, body Inter `bodyLarge` at ~1.6 line-height, compact legal footer in JetBrains Mono `labelSmall`. (Parked upgrade path for future complex clause structures: a 720dp outer container with a sticky 180dp section rail and a 520dp reading column.) **Scoping note (heading classes, §2.2)**: the legal document title's `headlineLarge` letterhead treatment is the ONE documented size exception of the screen-title class — public letterhead surfaces; its direct composition and `screenHeading` semantics are unchanged (it does not render through `ScreenTitle`).
 - **Callback**: brand lockup (login-style, 48dp) above a **status card** — `OutlinedCard`, hairline `outlineVariant`, brass double-rule across its top edge. Success = emerald status badge + `onSurface` headline + identifiers in Mono `bodySmall` + brass spinner during redirect; Error = danger badge + `danger` text + error detail in a Mono code block, no countdown.
 
 ---
@@ -751,7 +751,7 @@ A single quiet `IconButton` cycles System → Light → Dark → System and pers
 | Family | Placement |
 |---|---|
 | Authenticated shell (dashboard, onboarding) | First item in the `BrandedTopBar` actions slot, before logout |
-| Public family (login, callback, privacy, terms) | Viewport-fixed top-right corner, `screenPadding` inset, overlays scrollable content — stays reachable even on arbitrarily long documents |
+| Public family (login, callback, privacy, terms) | Viewport-fixed top-right, anchored to the centered 720dp content column's right edge on desktop (matching the app toggle's column edge — never the raw viewport corner); on <720dp viewports the `screenPadding` inset governs; overlays scrollable content — stays reachable even on arbitrarily long documents |
 
 ### Implementation
 
