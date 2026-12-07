@@ -154,7 +154,7 @@ class SemanticsContractTest {
      * (unified-screen-headings): one call renders the unified visual
      * treatment AND the heading semantics, so the surfaces' title nodes
      * stay heading nodes through the component. The treatment itself is
-     * the class contract (Fraunces headlineMedium Bold); what is
+     * the class contract (Fraunces headlineMedium SemiBold); what is
      * asserted here is the STRUCTURE the component must never lose:
      * the heading declaration on the title's own text node.
      */

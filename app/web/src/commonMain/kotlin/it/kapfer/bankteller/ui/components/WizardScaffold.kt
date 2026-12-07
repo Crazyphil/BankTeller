@@ -127,7 +127,7 @@ fun WizardScaffold(
             }
             // Screen-title class (§2.2 heading classes): the step title
             // renders through the shared ScreenTitle — the unified
-            // class treatment (Fraunces headlineMedium Bold, left,
+            // class treatment (Fraunces headlineMedium SemiBold, left,
             // onBackground); the former headlineMedium-primary treatment
             // is retired (D4 — primary stays with chrome: the progress
             // indicator, buttons).

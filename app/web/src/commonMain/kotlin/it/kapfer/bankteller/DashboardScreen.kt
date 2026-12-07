@@ -1238,7 +1238,12 @@ private fun ConsentPanelBody(viewModel: AppViewModel, panel: ConsentPanelData, c
     // Two-state brass: the panel title is TEXT → bronze when expiring
     // (the DecisionBox wash/sideline split above carries the ornament).
     val titleColor = if (danger) tint else colors.brassText
-    DecisionBox(tint = tint, borderColor = borderColor) {
+    // Full-width (the review finding 4): the panels were wrap-content and
+    // previously centered by the shell column's CenterHorizontally — the
+    // standardized Start-aligned TopLevelPage column left them flush at the
+    // zone's left edge. fillMaxWidth restores the established look (the
+    // content centers within the full width).
+    DecisionBox(tint = tint, borderColor = borderColor, modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Dimens.sm),
@@ -1320,7 +1325,7 @@ private fun ConsentAccordion(
     var expanded by rememberSaveable { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
 
-    DecisionBox(tint = tint, borderColor = if (anyDanger) tint else colors.brassText) {
+    DecisionBox(tint = tint, borderColor = if (anyDanger) tint else colors.brassText, modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier

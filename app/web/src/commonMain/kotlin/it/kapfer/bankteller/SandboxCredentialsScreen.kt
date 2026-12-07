@@ -231,7 +231,13 @@ private fun CompactBrandLockup() {
         BrandLogo(size = 28.dp)
         Text(
             text = "BankTeller",
-            style = MaterialTheme.typography.titleMedium,
+            // The wordmark is ALWAYS Fraunces (§6.4's assets rule, the 3.8
+            // sweep): this popup lockup pairs with the legal letterhead's
+            // 32dp logo→24sp lockup scale (28dp sits in the same family of
+            // small lockups), so it composes the headlineSmall role —
+            // never the Inter titleMedium this site previously used (the
+            // review found it as the branch's last sans-serif wordmark).
+            style = MaterialTheme.typography.headlineSmall,
         )
         Surface(
             shape = MaterialTheme.shapes.small,
