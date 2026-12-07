@@ -1770,9 +1770,10 @@ private fun AuthProgressStep(viewModel: AppViewModel) {
     // auto-open): a retry Continue (failure state or cold-boot restore)
     // fires POST /api/auth and — on success — redirects WITHOUT requiring a
     // second click. The retry click handlers below arm this effect; the
-    // first-time flow (URL arrives from BankSelection/LinkingProgress while
-    // AuthProgress is not yet composed) never arms it, so the consent
-    // explainer stays visible until the user's explicit Continue.
+    // first-time flow never arms it (unify-auth-flow: AuthProgress is
+    // already displayed when the initial request's URL arrives — navigate-
+    // first — but the redirect still waits for the user's explicit
+    // Continue), so the consent explainer stays visible until that click.
     var redirectArmed by remember { mutableStateOf(false) }
     LaunchedEffect(authRedirectUrl) {
         if (redirectArmed && authRedirectUrl != null) {
@@ -1829,6 +1830,21 @@ private fun AuthProgressStep(viewModel: AppViewModel) {
             // While POST /api/auth is in flight, LocalActionBusy disables it
             // automatically; once the redirect URL arrives, the domain
             // condition (authRedirectUrl != null) enables it.
+            //
+            // unify-auth-flow D1/D2 (navigate-first): every in-session entry
+            // (sandbox / already-linked / resume selection, LinkingProgress
+            // automatic and manual completion, re-authorization, retry) now
+            // DISPLAYS this step before POST /api/auth begins — the initial
+            // request's wait is observed HERE, on the same
+            // [AuthProgressForwardButton] the retry/cold-stage paths already
+            // use: mounted readable content, disabled with the leading
+            // in-button spinner + "Contacting <Bank>…" tooltip while pending,
+            // enabled label-only Continue once the URL is armed. The shared
+            // auth target ([AppViewModel.authRetryBank]) falls back to the
+            // current bank-list selection, so a first-time add/onboarding
+            // entry has a mounted forward action while its request is in
+            // flight. Success only arms the URL — no automatic redirect on a
+            // first entry (the explicit Continue gesture below consumes it).
             //
             // persist-onboarding-view-position 5.4: the "Continue to your bank"
             // retry is re-surfaced in the failure state whenever the attempted
@@ -1901,11 +1917,16 @@ private fun AuthProgressStep(viewModel: AppViewModel) {
                     waitCopy = waitCopy,
                 )
             } else if (retryBank != null && !retryPsuType.isNullOrBlank()) {
-                // Non-failure stage restore (route auth_progress, no in-memory
-                // authRedirectUrl on cold boot): the click initiates a fresh
-                // POST /api/auth with the stored bank triple (user-initiated —
-                // the no-auto-start rule is not violated) and follows through
-                // to the redirect on success.
+                // Initial request in flight (unify-auth-flow D2 — the step is
+                // already displayed, navigate-first) OR the non-failure stage
+                // restore (route auth_progress, no in-memory authRedirectUrl
+                // on cold boot): the mounted forward button waits inside its
+                // own content while POST /api/auth is pending (disabled via
+                // LocalActionBusy, in-button spinner + tooltip), and on the
+                // cold-boot restore the click initiates a fresh POST
+                // /api/auth with the stored bank triple (user-initiated — the
+                // no-auto-start rule is not violated) and follows through to
+                // the redirect on success.
                 AuthProgressForwardButton(
                     onClick = {
                         maybeOpenSandboxCredentialsPopup(viewModel)
