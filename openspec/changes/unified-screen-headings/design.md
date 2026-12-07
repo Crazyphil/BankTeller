@@ -46,7 +46,7 @@ The transactions amounts rendered in the default sans font because they used `Fo
 
 ### D9 — The wordmark is Fraunces everywhere (review-pass ruling)
 
-The "BankTeller" wordmark rendered in two fonts: Fraunces on every public lockup (login, legal letterhead, splash, callback) but Inter in the BrandedTopBar — the code followed §6.4's placement-table row (`titleMedium`), which contradicts the assets rule one section above it ("the wordmark renders as Compose Text in Fraunces"). The assets rule is the intended general contract; the table row was the defect. The fix pins the top bar's wordmark to Fraunces at the titleMedium scale (16sp Normal), completing the lockup-size ramp (48dp→28sp, 32dp→24sp, 24dp→16sp) — one brand, one typeface, three scales. The table row is amended to match, so the design language stops contradicting itself.
+The "BankTeller" wordmark rendered in two fonts: Fraunces on every public lockup (login, legal letterhead, splash, callback) but Inter in the BrandedTopBar — the code followed §6.4's placement-table row (`titleMedium`), which contradicts the assets rule one section above it ("the wordmark renders as Compose Text in Fraunces"). The assets rule is the intended general contract; the table row was the defect. The fix pins the top bar's wordmark to Fraunces at the titleMedium scale (16sp, Medium via the titleMedium style copy), completing the lockup-size ramp (48dp→28sp, 32dp→24sp, 24dp→16sp) — one brand, one typeface, three scales. The table row is amended to match, so the design language stops contradicting itself.
 
 ### D10 — Public-page alignment (designer-ruled, user-ratified)
 
