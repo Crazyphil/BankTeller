@@ -2906,6 +2906,82 @@ class AppViewModelTest {
         advanceUntilIdle()
     }
 
+    @Test
+    fun linkingSessionPoll_done_navigatesFirstToAuthProgressWhileAuthRequestSuspended() = runTest(testDispatcher) {
+        // unify-auth-flow 3.1: on poll `done` the loop stops and clears
+        // polling BEFORE the navigate-first authorization — while the auth
+        // request is suspended, AuthProgress is already the visible step
+        // (not LinkingProgress), with the known auth target, busy raised,
+        // and no redirect URL; after success the same step holds the armed
+        // URL.
+        val bank = Aspssp("TestBank", "FI", "BIC1", null, listOf("personal"), 86400L)
+        vm.selectAspsp(bank)
+        vm.selectPsuType("personal")
+
+        fakeApi.linkingSessionStatusSequence = listOf(LinkingSessionPollState.Done)
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca")
+        fakeApi.startAuthCallDelayMs = 1_000L
+        vm.startLinkingSessionPoll()
+        advanceTimeBy(5_000L)
+        // The done tick fired and startAuth launched; the request is now
+        // suspended in its delay — polling has stopped and the step has
+        // already moved.
+        runCurrent()
+        assertNull(vm.linkingPollState, "polling must stop and clear before the authorization")
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals(SelectedBank("TestBank", "FI", "personal"), vm.authRetryBank)
+        assertTrue(vm.isLoading)
+        assertNull(vm.authRedirectUrl)
+        // The request coroutine is suspended in its delay — the call lands
+        // on completion below.
+        assertTrue(fakeApi.startAuthCalls.isEmpty())
+        // No further poll activity after the handoff.
+        val callsAtHandoff = fakeApi.linkingSessionStatusCalls
+        advanceTimeBy(15_000L)
+        runCurrent()
+        assertEquals(callsAtHandoff, fakeApi.linkingSessionStatusCalls)
+
+        advanceUntilIdle()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals("https://bank.com/sca", vm.authRedirectUrl)
+    }
+
+    @Test
+    fun checkLinkStatus_success_navigatesFirstToAuthProgressWhileAuthRequestSuspended() = runTest(testDispatcher) {
+        // unify-auth-flow 3.1: a successful manual link-status check shows
+        // the same AuthProgress wait rather than holding LinkingProgress —
+        // while the auth request is suspended, the step is already
+        // AuthProgress with the known target, busy, and no URL; success arms
+        // the URL on the same step.
+        val bank = Aspssp("TestBank", "FI", "BIC1", null, listOf("personal"), 86400L)
+        vm.selectAspsp(bank)
+        vm.selectPsuType("personal")
+        // Realistic entry: the production link-first path lands the wizard
+        // on LinkingProgress (poll not started — the tab was never opened).
+        fakeApi.nextLinkAccountsResult = LinkAccountsResult.Ok("https://eb.example/auth?sessionid=sess-1", "hash-1")
+        vm.linkAccounts()
+        advanceUntilIdle()
+        assertEquals(OnboardingStep.LinkingProgress, vm.onboardingStep)
+
+        fakeApi.nextLinkStatus = true
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca")
+        fakeApi.startAuthCallDelayMs = 1_000L
+        vm.checkLinkStatus()
+        runCurrent()
+        // While the auth request is suspended: AuthProgress (not held
+        // LinkingProgress), known target, busy, no URL.
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals(SelectedBank("TestBank", "FI", "personal"), vm.authRetryBank)
+        assertTrue(vm.isLoading)
+        assertNull(vm.authRedirectUrl)
+        assertFalse(vm.linkStatusChecking)
+
+        advanceUntilIdle()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals("https://bank.com/sca", vm.authRedirectUrl)
+        assertEquals(1, fakeApi.startAuthCalls.size)
+    }
+
     // ---------------------------------------------------------------
     // Authorization failure (handle-authorization-failure: 4.2, 4.3, 5.5)
     // ---------------------------------------------------------------
@@ -3686,6 +3762,385 @@ class AppViewModelTest {
         assertEquals(OnboardingStep.LinkingProgress, vm.onboardingStep)
         assertTrue(fakeApi.startAuthCalls.isEmpty())
     }
+
+    // ---------------------------------------------------------------
+    // Navigate-first authorization boundary (unify-auth-flow 1.1 – 1.3)
+    // ---------------------------------------------------------------
+
+    @Test
+    fun startAuth_navigateFirst_selectsAuthProgressSynchronouslyBeforeTheRequest() = runTest(testDispatcher) {
+        // 1.1: the synchronous contract of the single boundary — on
+        // INVOCATION (before the request coroutine runs) the stale redirect
+        // is cleared and AuthProgress is selected; success performs NO
+        // step transition (the URL only arms the already-displayed step).
+        val bank = Aspssp("TestBank", "FI", "BIC1", null, listOf("personal"), 86400L)
+        vm.selectAspsp(bank)
+        vm.selectPsuType("personal")
+
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca")
+        fakeApi.startAuthCallDelayMs = 1_000L
+        vm.startAuth("TestBank", "FI", "personal")
+        // No runCurrent/advanceUntilIdle: the step selection is SYNCHRONOUS.
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertTrue(vm.isLoading)
+        assertNull(vm.authRedirectUrl)
+        assertTrue(fakeApi.startAuthCalls.isEmpty())
+
+        // Completion arms the URL WITHOUT changing the step.
+        advanceUntilIdle()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals("https://bank.com/sca", vm.authRedirectUrl)
+        assertFalse(vm.isLoading)
+        assertEquals(1, fakeApi.startAuthCalls.size)
+    }
+
+    @Test
+    fun startAuth_navigateFirst_clearsStaleRedirectAndFailureState() = runTest(testDispatcher) {
+        // 1.1: a stale armed redirect and a displayed in-session failure are
+        // cleared synchronously at the new attempt, before the request.
+        val bank = Aspssp("TestBank", "FI", "BIC1", null, listOf("personal"), 86400L)
+        vm.selectAspsp(bank)
+
+        // First attempt ends in an immediate failure (arms the failure state).
+        fakeApi.nextStartAuthResult = StartAuthResult.Error("provider down")
+        vm.startAuth("TestBank", "FI", "personal")
+        advanceUntilIdle()
+        assertTrue(vm.authFailed)
+        assertEquals("technical", vm.authErrorKind)
+
+        // Second attempt: the failure state and any stale URL clear
+        // synchronously on invocation, before the new request runs.
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca-2")
+        fakeApi.startAuthCallDelayMs = 1_000L
+        vm.startAuth("TestBank", "FI", "personal")
+        assertFalse(vm.authFailed)
+        assertNull(vm.authError)
+        assertNull(vm.authErrorKind)
+        assertNull(vm.authRedirectUrl)
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+
+        advanceUntilIdle()
+        assertEquals("https://bank.com/sca-2", vm.authRedirectUrl)
+        assertFalse(vm.authFailed)
+    }
+
+    @Test
+    fun startAuth_immediateFailure_mapsToInSessionTechnicalFailureState() = runTest(testDispatcher) {
+        // 1.3: an immediate StartAuthResult.Error stays on AuthProgress as
+        // the in-session technical failure state (the kind-based
+        // AuthFailurePanel's input) — raw diagnostics land in authError
+        // only, and linkError stays clear so no raw error text appears on
+        // the step the user has already left.
+        val bank = Aspssp("TestBank", "FI", "BIC1", null, listOf("personal"), 86400L)
+        vm.selectAspsp(bank)
+        vm.selectPsuType("personal")
+
+        fakeApi.nextStartAuthResult = StartAuthResult.Error("Enable Banking sandbox unreachable")
+        vm.startAuth("TestBank", "FI", "personal")
+        advanceUntilIdle()
+
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertTrue(vm.authFailed)
+        assertEquals("technical", vm.authErrorKind)
+        assertEquals("Enable Banking sandbox unreachable", vm.authError)
+        assertNull(vm.linkError, "the raw provider message must not surface as a link error")
+        assertNull(vm.authRedirectUrl)
+        assertFalse(vm.isLoading)
+    }
+
+    @Test
+    fun startAuth_failureRetry_clearsFailureShowsSameInButtonWaitAndSucceeds() = runTest(testDispatcher) {
+        // 1.3 (spec scenario "Retry from an immediate initiation failure keeps
+        // the same contract"): retrying clears the displayed failure for the
+        // duration of the new attempt (the same in-button wait, asserted here
+        // as busy + no URL on the same step) and success arms the redirect
+        // without returning to the originating step.
+        val bank = Aspssp("TestBank", "FI", "BIC1", null, listOf("personal"), 86400L)
+        vm.selectAspsp(bank)
+        vm.selectPsuType("personal")
+
+        // Direct entry fails immediately.
+        fakeApi.nextStartAuthResult = StartAuthResult.Error("temporary disruption")
+        vm.startAuth("TestBank", "FI", "personal")
+        advanceUntilIdle()
+        assertTrue(vm.authFailed)
+
+        // Retry (the AuthFailurePanel's forward action calls retryAuth with
+        // the same bank triple): failure cleared, busy raised, same step.
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca-retry")
+        fakeApi.startAuthCallDelayMs = 1_000L
+        vm.retryAuth()
+        // runCurrent only: the request is in flight — the wait is visible on
+        // the same step, no failure panel, no URL yet.
+        runCurrent()
+        assertFalse(vm.authFailed)
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertTrue(vm.isLoading)
+        assertNull(vm.authRedirectUrl)
+        // The request coroutine is suspended in its delay — exactly one
+        // call so far (the failed first attempt); the retry call lands on
+        // completion below with the same bank/PSU identity.
+        assertEquals(1, fakeApi.startAuthCalls.size)
+
+        advanceUntilIdle()
+        assertEquals("https://bank.com/sca-retry", vm.authRedirectUrl)
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertFalse(vm.authFailed)
+        // The bank/PSU identity is preserved on the retry call.
+        assertEquals(2, fakeApi.startAuthCalls.size)
+        assertEquals("TestBank", fakeApi.startAuthCalls.last().aspspName)
+        assertEquals("FI", fakeApi.startAuthCalls.last().aspspCountry)
+        assertEquals("personal", fakeApi.startAuthCalls.last().psuType)
+    }
+
+    @Test
+    fun authRetryBank_fallsBackToCurrentBankListSelection_forFirstTimeEntries() = runTest(testDispatcher) {
+        // 1.1/D2: with no re-auth bank and no stored stage bank, the shared
+        // auth target resolves the current bank-list selection, so a
+        // first-time add/onboarding entry has a mounted forward action while
+        // its request is in flight.
+        val bank = Aspssp("FirstBank", "DE", "BIC1", null, listOf("personal"), 86400L)
+        vm.selectAspsp(bank)
+        vm.selectPsuType("personal")
+        assertEquals(SelectedBank("FirstBank", "DE", "personal"), vm.authRetryBank)
+        // No selection at all → no target (the transitional no-bank state
+        // renders no forward action, exactly as before the change).
+        val freshVm = AppViewModel(apiClient = fakeApi, now = ::virtualNow)
+        assertNull(freshVm.authRetryBank)
+        freshVm.dispose()
+    }
+
+    @Test
+    fun sandboxSelection_requestSuspended_showsAuthProgressWaitAndKnownTarget() = runTest(testDispatcher) {
+        // 1.2: while a sandbox-selection auth request is SUSPENDED,
+        // AuthProgress is the visible step with the known auth target, busy
+        // raised, and no redirect URL; after success the SAME step holds the
+        // armed URL.
+        // In-session SANDBOX environment via the registration selection.
+        fakeApi.nextStartResult = StartResult.Success(state = "state-abc", redirectUrl = "https://example.com/cb")
+        fakeApi.waitStatusSequence = listOf(WaitStatus.Complete)
+        vm.startOnboarding("admin@example.com")
+        advanceUntilIdle()
+        fakeApi.nextCompleteResult = CompleteResult(success = true, active = true, error = null)
+        vm.submitRegistration(
+            environment = "SANDBOX",
+            redirectUrl = "https://example.com/cb",
+            productionOverrides = null,
+        )
+        advanceUntilIdle()
+        assertEquals("SANDBOX", vm.registrationEnvironment)
+
+        val bank = Aspssp("SandboxBank", "DE", "BIC1", null, listOf("personal"), 86400L)
+        vm.selectAspsp(bank)
+        vm.selectPsuType("personal")
+
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://sandbox/sca")
+        fakeApi.startAuthCallDelayMs = 1_000L
+        vm.linkAccounts()
+        // runCurrent only — the request is suspended in its delay.
+        runCurrent()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals(SelectedBank("SandboxBank", "DE", "personal"), vm.authRetryBank)
+        assertTrue(vm.isLoading)
+        assertNull(vm.authRedirectUrl)
+        assertEquals(0, fakeApi.linkAccountsCallCount)
+
+        advanceUntilIdle()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals("https://sandbox/sca", vm.authRedirectUrl)
+        assertFalse(vm.isLoading)
+    }
+
+    @Test
+    fun alreadyLinkedSelection_requestSuspended_showsAuthProgressWaitAndKnownTarget() = runTest(testDispatcher) {
+        // 1.2: the already-linked plain-list selection path shows the same
+        // AuthProgress wait while its request is suspended.
+        fakeApi.nextAuthState = AuthState.Authenticated("admin")
+        fakeApi.nextOnboardingState = OnboardingState(
+            requiresRelogin = false,
+            linkingCompleted = false,
+            authCompleted = false,
+            authError = null,
+            selectedBank = null,
+            route = "bank_selection",
+            linkedBanks = listOf(LinkedBank("LinkedBank", "FI")),
+        )
+        vm.checkAuth()
+        advanceUntilIdle()
+        assertEquals(OnboardingStep.BankSelection, vm.onboardingStep)
+
+        val bank = Aspssp("LinkedBank", "FI", "BIC1", null, listOf("personal", "business"), 86400L)
+        vm.selectAspsp(bank)
+        vm.selectPsuType("business")
+
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca")
+        fakeApi.startAuthCallDelayMs = 1_000L
+        vm.linkAccounts()
+        runCurrent()
+        // While suspended: AuthProgress with the known target, busy, no URL,
+        // no linking call.
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals(SelectedBank("LinkedBank", "FI", "business"), vm.authRetryBank)
+        assertTrue(vm.isLoading)
+        assertNull(vm.authRedirectUrl)
+        assertEquals(0, fakeApi.linkAccountsCallCount)
+
+        advanceUntilIdle()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals("https://bank.com/sca", vm.authRedirectUrl)
+    }
+
+    @Test
+    fun resumeContinuation_requestSuspended_showsAuthProgressWaitAndKnownTarget() = runTest(testDispatcher) {
+        // 1.2: the resume-card continuation shows the same AuthProgress wait
+        // while its request is suspended.
+        fakeApi.nextAuthState = AuthState.Authenticated("admin")
+        fakeApi.nextOnboardingStatus = OnboardingStatus(enableBankingConfigured = true, appState = "active")
+        fakeApi.nextOnboardingState = OnboardingState(
+            requiresRelogin = false,
+            linkingCompleted = true,
+            authCompleted = false,
+            authError = null,
+            selectedBank = SelectedBank("TestBank", "FI", null),
+        )
+        fakeApi.nextAspspsResult = AspspsResult.Ok(
+            listOf(Aspssp("TestBank", "FI", "BIC1", null, listOf("personal", "business"), 86400L))
+        )
+        vm.checkAuth()
+        advanceUntilIdle()
+        assertTrue(vm.isResumeMode)
+        vm.selectPsuType("business")
+
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca")
+        fakeApi.startAuthCallDelayMs = 1_000L
+        vm.continueResumeWithBank()
+        runCurrent()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals(SelectedBank("TestBank", "FI", "business"), vm.authRetryBank)
+        assertTrue(vm.isLoading)
+        assertNull(vm.authRedirectUrl)
+
+        advanceUntilIdle()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals("https://bank.com/sca", vm.authRedirectUrl)
+    }
+
+    @Test
+    fun reAuthorization_requestSuspended_showsAuthProgressWaitWithReAuthTarget() = runTest(testDispatcher) {
+        // 1.2: re-authorization already navigated first before the change;
+        // the pinning asserts the same wait contract now holds through the
+        // centralized boundary: while suspended, AuthProgress with the
+        // re-auth bank as target, busy, no URL; success arms the URL.
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://bank.com/sca")
+        fakeApi.startAuthCallDelayMs = 1_000L
+        vm.startReauthorizationFlow(
+            BankData(
+                bankName = "Nordea",
+                bankCountry = "FI",
+                logo = null,
+                validUntil = null,
+                syncState = "fresh",
+                lastSyncAt = null,
+                lastSuccessAt = null,
+                accounts = emptyList(),
+                consentBroken = false,
+                psuType = "personal",
+            ),
+        )
+        runCurrent()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals(SelectedBank("Nordea", "FI", "personal"), vm.authRetryBank)
+        assertTrue(vm.isLoading)
+        assertNull(vm.authRedirectUrl)
+
+        advanceUntilIdle()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertEquals("https://bank.com/sca", vm.authRedirectUrl)
+    }
+
+    @Test
+    fun callbackOriginatedFailure_coldBootRestore_startsNoAuthRequestAutomatically() = runTest(testDispatcher) {
+        // 1.3: a callback-originated failure cold-boots to AuthProgress
+        // (display-before-clear) and still starts NO request automatically —
+        // the no-auto-start rule survives the in-session failure mapping.
+        fakeApi.nextAuthState = AuthState.Authenticated("admin")
+        fakeApi.nextOnboardingState = OnboardingState(
+            requiresRelogin = false,
+            linkingCompleted = true,
+            authCompleted = false,
+            authError = "bank reported an error",
+            authErrorKind = "technical",
+            authFailed = true,
+            authorizationId = "auth-123",
+            selectedBank = SelectedBank("TestBank", "FI", null),
+            route = "auth_progress",
+            onboardingStage = "auth_progress",
+            stageBank = SelectedBank("TestBank", "FI", "personal"),
+        )
+        fakeApi.nextAspspsResult = AspspsResult.Ok(
+            listOf(Aspssp("TestBank", "FI", "BIC1", null, listOf("personal"), 86400L))
+        )
+        vm.checkAuth()
+        advanceUntilIdle()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertTrue(vm.authFailed)
+        assertTrue(fakeApi.startAuthCalls.isEmpty(), "cold-boot restore must not auto-start POST /api/auth")
+        assertNull(vm.authRedirectUrl)
+    }
+
+    @Test
+    fun sandboxDirectEntry_resolvedSelectedBank_isNotCatalogGated() = runTest(testDispatcher) {
+        // 2.2/D5: a sandbox bank already selected from the loaded catalog is
+        // immediately resolvable and is NOT artificially gated — the
+        // direct-entry wait rides the forward button without the catalog
+        // holdback, exactly like the re-auth path after its prefetch lands.
+        fakeApi.nextStartResult = StartResult.Success(state = "state-abc", redirectUrl = "https://example.com/cb")
+        fakeApi.waitStatusSequence = listOf(WaitStatus.Complete)
+        vm.startOnboarding("admin@example.com")
+        advanceUntilIdle()
+        fakeApi.nextCompleteResult = CompleteResult(success = true, active = true, error = null)
+        vm.submitRegistration(
+            environment = "SANDBOX",
+            redirectUrl = "https://example.com/cb",
+            productionOverrides = null,
+        )
+        advanceUntilIdle()
+        assertEquals("SANDBOX", vm.registrationEnvironment)
+
+        // Catalog loaded, bank selected → resolvable → no gating while the
+        // direct-entry auth request is in flight.
+        fakeApi.nextAspspsResult = AspspsResult.Ok(
+            listOf(Aspssp("SandboxBank", "DE", "BIC1", null, listOf("personal"), 86400L))
+        )
+        vm.loadAspsps()
+        advanceUntilIdle()
+        vm.selectAspsp(Aspssp("SandboxBank", "DE", "BIC1", null, listOf("personal"), 86400L))
+
+        fakeApi.nextStartAuthResult = StartAuthResult.Ok("https://sandbox/sca")
+        fakeApi.startAuthCallDelayMs = 1_000L
+        vm.linkAccounts()
+        runCurrent()
+        assertEquals(OnboardingStep.AuthProgress, vm.onboardingStep)
+        assertFalse(
+            authProgressSandboxGatingActive(vm),
+            "a resolved selected bank must not be catalog-gated on the direct-entry path",
+        )
+        assertTrue(vm.isLoading)
+
+        advanceUntilIdle()
+        assertEquals("https://sandbox/sca", vm.authRedirectUrl)
+    }
+
+    // 2.2 note: the remaining D10/D5 sandbox pins — unresolved bank gates
+    // only while the catalog is Loading, catalog Error/null releases to the
+    // documentation fallback, gating is inert outside SANDBOX, and the
+    // synchronous popup opening in the explicit Continue/retry click
+    // handlers — are unchanged by this change and remain covered by
+    // authProgressSandboxGating_activeWhileCatalogInFlight /
+    // _releasesOnCatalogError / _inertOutsideSandbox plus the rendered
+    // click-handler wiring (authProgressSandboxBank resolves a bank-list
+    // selection directly, so a selection can never be "unresolved": the
+    // direct-entry path with a selected bank is never catalog-gated).
 
     // ---------------------------------------------------------------
     // Manual refresh cooldown (refresh affordance spec)
@@ -4988,6 +5443,14 @@ private class FakeApiClient(private val now: () -> Long = ::getCurrentEpochMilli
     var nextLinkAccountsResult: LinkAccountsResult = LinkAccountsResult.Error("not configured")
     var linkAccountsCallDelayMs: Long = 0L
     var nextStartAuthResult: StartAuthResult = StartAuthResult.Error("not configured")
+
+    /**
+     * Delay seam for the navigate-first regression tests (unify-auth-flow
+     * 1.2/3.1): when > 0, [startAuth] suspends for this long, letting tests
+     * observe the mid-request state (AuthProgress already selected, busy
+     * raised, no redirect URL armed) before the response lands.
+     */
+    var startAuthCallDelayMs: Long = 0L
     var nextLinkStatus: Boolean? = null
 
     /**
@@ -5070,6 +5533,7 @@ private class FakeApiClient(private val now: () -> Long = ::getCurrentEpochMilli
 
     var linkAccountsCallCount = 0
     override suspend fun startAuth(aspspName: String, aspspCountry: String, psuType: String): StartAuthResult {
+        if (startAuthCallDelayMs > 0) delay(startAuthCallDelayMs)
         startAuthCalls.add(StartAuthCall(aspspName, aspspCountry, psuType))
         return nextStartAuthResult
     }
