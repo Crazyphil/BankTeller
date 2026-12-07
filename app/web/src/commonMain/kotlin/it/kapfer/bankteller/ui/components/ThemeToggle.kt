@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeContentPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
@@ -80,10 +81,18 @@ fun ThemeToggle(modifier: Modifier = Modifier) {
 }
 
 /**
- * Overlays a viewport-fixed [ThemeToggle] in the top-right corner above [content]
- * (tasks 9.1a, 10.4, design D2/D13). Rendered inside `SafeArea` insets with a
- * [Dimens.screenPadding] offset; because the toggle sits outside the scrollable
- * content it never scrolls away on long legal documents.
+ * Overlays a viewport-fixed [ThemeToggle] above [content] (tasks 9.1a, 10.4,
+ * design D2/D13). Rendered inside `SafeArea` insets; because the toggle sits
+ * outside the scrollable content it never scrolls away on long legal
+ * documents.
+ *
+ * Desktop anchor (review-pass ruling D10): the toggle's Row is constrained to
+ * the centered [Dimens.contentMaxWidth] (720dp) column — its right edge aligns
+ * with the app's BrandedTopBar toggle column edge instead of floating at the
+ * raw viewport corner far right of anything the app shows (the public family
+ * keeps its chrome-free document concept; cohesion happens at the token
+ * level, not the chrome level). On narrower viewports (<720dp) the column
+ * fills the width and the [Dimens.screenPadding] inset governs as today.
  */
 @Composable
 fun ThemeToggleOverlay(
@@ -98,8 +107,9 @@ fun ThemeToggleOverlay(
         // toggle fell back to the start corner.
         Row(
             modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = Dimens.contentMaxWidth)
                 .fillMaxWidth()
-                .align(Alignment.TopStart)
                 .safeContentPadding()
                 .padding(Dimens.screenPadding),
             horizontalArrangement = Arrangement.End,
