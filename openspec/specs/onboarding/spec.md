@@ -1,13 +1,11 @@
 # onboarding Specification
 
-
-
-
 ## Purpose
 
 Server endpoints and routes that drive the Enable Banking onboarding flow: status detection, redirect URL derivation, email-link start/callback/wait, completion (registration + verification), credential reset, static privacy/terms pages, and SPA-driven onboarding gate detection.
 
 ## Requirements
+
 ### Requirement: Onboarding status endpoint
 The system SHALL expose an authenticated endpoint `GET /api/onboarding/status` reporting Enable Banking credential presence and the application's lifecycle state, derived from the control-plane application list (see the `eb-application-status` capability) — NOT from the data-plane `verifyApplication` call. When credentials (the `eb_application` row's `application_id` + `private_key` — see the `database` capability) are absent, the endpoint SHALL report `enableBankingConfigured: false` with no state. When credentials exist, the endpoint SHALL derive the state via the control-plane path (refresh token → fresh idToken → application list lookup) and report:
 
@@ -62,10 +60,6 @@ The system SHALL expose an authenticated endpoint `GET /api/onboarding/enable-ba
 #### Scenario: User override takes precedence
 - **WHEN** the user reviews the pre-filled derived redirect URL at the RegistrationReview step (after the email-link callback has been captured) and changes it before submitting the completion request
 - **THEN** the user-supplied value is stored as `enable_banking_redirect_url` and used as `redirect_urls` in the registration call instead of the derived value; the GIT `continueUrl` already used the derived value at the start call and is unaffected
-
-
-
-
 
 ### Requirement: Onboarding initiation endpoint
 
@@ -126,10 +120,6 @@ The system SHALL expose an authenticated endpoint `GET /api/onboarding/enable-ba
 - **WHEN** an authenticated user polls `GET /api/onboarding/enable-banking/wait?state=<token>` and the `state` token is bound to a different user's session
 - **THEN** the system returns 403 (future multi-user safety)
 
-
-
-
-
 ### Requirement: Onboarding completion endpoint
 
 The existing requirement is modified in its sandbox continuation semantics. Step (6)'s SPA transition (ActivationGuide, subsequently BankSelection) applies to PRODUCTION registrations. For a SANDBOX registration (auto-activated, `active: true`), the SPA SHALL NOT close the onboarding gate — it SHALL continue at the BankSelection step directly, skipping the ActivationGuide step (its two-step explanation covers account linking, which is not part of sandbox onboarding). Sandbox onboarding is complete only when the first session is authorized (per the sandbox onboarding completion requirement below), not at registration. The "Successful sandbox onboarding (auto-activated)" scenario is replaced accordingly; all other scenarios and behaviors of the requirement are unchanged.
@@ -137,10 +127,6 @@ The existing requirement is modified in its sandbox continuation semantics. Step
 #### Scenario: Successful sandbox onboarding continues to the connect flow
 - **WHEN** the user selects environment=SANDBOX at RegistrationReview, the SPA calls `POST /api/onboarding/complete`, and the full flow succeeds with `active: true`
 - **THEN** the system persists all credentials and returns a success response with `active: true`, and the SPA continues at the BankSelection step (the connect flow: bank selection → authorization → initial import) — the onboarding gate closes only after the first session is authorized
-
-
-
-
 
 ### Requirement: Onboarding credentials reset endpoint
 
@@ -165,10 +151,6 @@ The system SHALL serve static privacy and terms pages at `/privacy` and `/terms`
 - **WHEN** an unauthenticated client requests `GET <public-redirect-host>/terms`
 - **THEN** the SPA bundle is served and the SPA renders the `TermsScreen` composable, styled consistently with the app's Material 3 theme
 
-
-
-
-
 ### Requirement: Onboarding detection on login
 
 The existing requirement is modified in its evaluation-order summary only (the normative ladder lives in the `onboarding-view-position` capability's server-resolved onboarding route requirement, modified by this change): the sandbox auto-activation rung is removed (onboarding — production and sandbox alike — is complete only when an `eb_sessions` row exists; a session-less sandbox user routes to `bank_selection` via the whitelist rungs), and the stage branch's `auth_progress` honoring and the `auth_failed` rung carry the environment-`SANDBOX` extension. The SPA gate SHALL consume the resolver's `route` field exactly as before — no other behavior of the requirement changes.
@@ -176,10 +158,6 @@ The existing requirement is modified in its evaluation-order summary only (the n
 #### Scenario: Session-less sandbox user routes to the connect flow at login
 - **WHEN** a sandbox user logs in with an active application, no `eb_sessions` row, and no stored stage
 - **THEN** the gate routes to the BankSelection step (the connect flow) — not the Dashboard
-
-
-
-
 
 ### Requirement: SPA ActivationGuide step
 The SPA SHALL update the `ActivationGuide` step (shown after registration, before `BankSelection`) to explain that what follows is a **two-step process** where the user authorizes with their bank **twice**: (1) **Account linking** — connects Enable Banking / BankTeller to the user's financial institution in a new browser tab; (2) **Session authorization** — grants active session permissions in the current tab. Both are required to provide free access to their accounts. The screen SHALL show a primary "Start Bank Setup" button (label from the spec: "Start Bank Setup") that advances the onboarding state to `BankSelection`. The `ActivationGuide` step SHALL render inside the `WizardScaffold` (per `design-system-theme` shell requirement) with the flow-level frame grammar: headline at the top of the frame, error message (if any) below the headline, and the primary action as a full-width pill button at the bottom of the frame. The "Continue to your bank" action description from `AuthProgress` does not apply here. The screen content moves off `Card` containers entirely (per spec's shell screens migration requirement).
@@ -195,10 +173,6 @@ The SPA SHALL update the `ActivationGuide` step (shown after registration, befor
 #### Scenario: User starts bank setup
 - **WHEN** the user clicks "Start Bank Setup"
 - **THEN** the onboarding state advances to `BankSelection`
-
-
-
-
 
 ### Requirement: Bank listing endpoint
 
@@ -252,10 +226,6 @@ The existing requirement is modified: the endpoint SHALL select its bank-list da
 - **WHEN** `GET /api/aspsps` is called and the user holds an `eb_sessions` row for one of the returned banks
 - **THEN** that bank's entry carries `connected: true` and no other entry does
 
-
-
-
-
 ### Requirement: Account linking endpoint
 
 The existing requirement is modified: the endpoint SHALL continue to proxy to the Enable Banking control-plane `POST /api/link_accounts` with a fresh idToken and return `{ "authorization_url", "psu_id_hash" }`, but it SHALL NOT store the `psu_id_hash` or the selected bank info (`aspsp_name`, `aspsp_country`, `psu_type`) as onboarding-progress fields in the user session — the session carries identity only. Onboarding progress (selected bank, linking state) is derived server-side from the Enable Banking API and the `eb_sessions` / `accounts` tables (see the state endpoint requirement); the SPA passes the bank identifier explicitly to `POST /api/auth` on resume flows. The endpoint SHALL invalidate the shared whitelist cache AND the application-status cache on success (the first successful link flips the application state from `inactiveNeverLinked` to `inactiveButLinked` — a stale status cache would bounce a stageless cold boot back to ActivationGuide for up to its TTL) so subsequent `/api/onboarding/state` derivations observe the new link. On success the endpoint SHALL write the onboarding view position to the server-side session record (per the `onboarding-view-position` capability): stage `linking_progress` with the request's `aspsp_name`, `aspsp_country`, `psu_type` — this is view-position data (ephemeral flow control), not progress; on failure the previously stored view position SHALL be left untouched. Additionally, on success the endpoint SHALL parse the EB AIS sessionid from the returned `authorization_url` (the `sessionid` query parameter of the URL) and store it — together with the **poll base URL** (the `authorization_url`'s scheme + host, needed at poll time to construct the session-status request; the `authorization_url` itself is returned to the SPA and never stored server-side, so without a persisted base URL the cold-boot resume could not poll) — alongside the stage's bank triple in the view-position data (per the `onboarding-view-position` capability) so the linking-session-status poll endpoint can track the linking session server-side; the sessionid is a capability token handled per the `linking-session-polling` capability's privacy requirement. When the `authorization_url` carries no parseable `sessionid` parameter, the endpoint SHALL store the stage without a sessionid — the poll endpoint degrades to `unavailable` and the SPA falls back to the manual check screen; the linking flow itself is unaffected.
@@ -302,10 +272,6 @@ The existing requirement is modified: in addition to its current behavior, the e
 #### Scenario: Session required
 - **WHEN** called without a valid session cookie
 - **THEN** it returns 401
-
-
-
-
 
 ### Requirement: Cancel-linking endpoint
 
@@ -357,6 +323,8 @@ All other derivations and behaviors of the requirement (caching, degradation, 40
 
 The existing requirement's selection routing gains an environment branch ahead of the linked-state branch: when the registration environment is known to be `SANDBOX` (in-session from the registration selection, or from the state endpoint's `environment` field on a cold boot), selecting a bank SHALL advance directly to the AuthProgress step — the link-first path never applies to sandbox (account linking is a production-only entitlement; sandbox access is free without linking, and the whitelist is always empty). The `linked_banks` selection-routing remains active and environment-independent (a production user selecting an already-linked bank skips linking as before). The SPA SHALL NOT guess sandbox: an unknown environment (null) keeps the link-first path.
 
+For every selection path that skips LinkingProgress, the SPA SHALL complete local bank/account-type validation and navigate to AuthProgress BEFORE initiating `POST /api/auth`. The direct-to-authorization forward action SHALL NOT hold BankSelection visible while the auth request is in flight, and the auth response SHALL NOT perform the navigation. This timing rule applies to sandbox selection, an already-linked bank selected from the plain list, and the resume card. A production or unknown-environment selection that requires account linking keeps the existing `POST /api/link-accounts` → LinkingProgress path unchanged.
+
 The step SHALL block the selection of banks that are already connected — a bank holding an `eb_sessions` row (exposed per entry via the bank listing endpoint's `connected` flag) renders disabled with an explanation that the bank is already connected and that its account set can be extended by refreshing the bank's authorization (the Settings bank connections section's per-bank "Refresh authorization" action, per the `bank-connection-management` capability — the consent-dead and expired notices remain the dashboard's triggers for the same reason-agnostic path). One bank holds exactly one authorization: the account selection made during authorization is a filter on that consent, and BankTeller shows exactly what the authorization returns — a second authorization for a connected bank is never started through bank selection (it silently replaced the previous session's accounts when a narrower selection was made). The block applies in every context the step is shown (during onboarding it never fires — no sessions exist yet); the `linked_banks` selection-routing applies only to banks that are not yet connected. The consent-dead re-authorization path does not pass through bank selection (it enters the wizard directly at the auth-progress step, per the `account-overview` capability's consent health requirement).
 
 The step's bank list SHALL fill the wizard's flexible content zone (per the `design-system-theme` capability's WizardScaffold three-zone layout requirement — no height cap) and carry the `LedgerScrollbar` overlay affordance (per the LedgerScrollbar requirement) so long institutional lists are fast to navigate — the list is the step's single scrollable, the search input and orientation line remain pinned above it, and the thumb is draggable.
@@ -377,9 +345,13 @@ The step's bank list SHALL fill the wizard's flexible content zone (per the `des
 - **WHEN** the bank list exceeds the content zone's height
 - **THEN** the LedgerScrollbar thumb appears during scrolling and is draggable for fast navigation
 
+#### Scenario: Direct-to-authorization selection navigates before the request
+- **WHEN** a sandbox selection, an already-linked selection, or a resume-card continuation passes validation and its `POST /api/auth` request remains in flight
+- **THEN** AuthProgress is already displayed with its auth-in-flight button treatment; BankSelection is not held visible until the response and no LinkingProgress step is interposed
 
-
-
+#### Scenario: Link-first selection is unchanged
+- **WHEN** a production or unknown-environment user selects a bank that is not already linked
+- **THEN** the SPA initiates account linking from BankSelection and enters AuthProgress only after linking subsequently completes; the navigate-first auth rule does not bypass LinkingProgress
 
 ### Requirement: SPA LinkingProgress step
 The existing requirement is modified: the SPA SHALL keep the LinkingProgress screen as the in-session step after `POST /api/link-accounts` (open linking page in a new tab), and it SHALL remain a resume point **within a session** — including the cold-boot case: when the server-resolved route is `linking_progress` (a stored `linking_progress` stage honored by the resolver — see the gate requirement), the SPA restores the LinkingProgress step in resume mode with the stored bank triple, including when `linking_completed == false` (the app is still `inactiveNeverLinked` mid-link). **Auth-callback failures do not resume here**: when the resolved route is `auth_progress` with `auth_failed=true` the SPA shows the AuthProgress step instead (per the SPA AuthProgress step requirement), so the failure is displayed where the retry lives. At the **login gate**, the `(linking_completed=true, auth_completed=false)` state SHALL NOT route here: the session state always only ENHANCES the server state, it never replaces it — once the server side can tell that linking has completed, the user routes to the auth step immediately, no matter that the fine-grained stage says the linking page was last shown. A linked-but-never-authorized user therefore resumes at the **resume card** for the stored bank when no usable stage is stored (see the gate requirement), and a previously-authorized user routes to the Dashboard; when a `linking_progress` stage IS stored and its bank is the linked one, the resolver PROMOTES the route to `auth_progress` (the stage triple feeds the auth step exactly like a stored `auth_progress` stage — the same coarse server-state level, refined by the session data); when the stage's bank is NOT the linked one (an in-flight link of a different bank), the stage is ignored — the resume card for the linked bank is the safe destination (authorizing the unlinked stage bank would fail at EB's side).
@@ -388,13 +360,13 @@ The step SHALL be an auto-polling waiting experience (per the `linking-session-p
 
 1. **Waiting** (poll state `waiting`, the initial state): a calm waiting layout inside the `WizardScaffold` frame — the standard `WaitingIndicator` spinner, a status heading, reassurance copy, and the "Re-open linking page" affordance (a quiet action inside a subdued info box) so the user can recover from accidentally closing the linking tab. While the linking tab has not yet been opened (the fresh entry), the forward slot carries the "Open linking page" primary button (per the Linking Open/Re-open Flow requirement); once the tab has been opened, the forward button slot SHALL be empty — the manual check button is hidden while polling is healthy. The waiting copy SHALL NOT claim the user can close the tab and return later (mid-linking state is not recoverable after session expiry — it is server-side indistinguishable from "bank selected"); the copy is limited to what is true in every reachable situation: the page waits and advances automatically once linking is confirmed.
 2. **Confirming** (poll state `confirming`, non-terminal): the same spinner layout as waiting, but the heading and reassurance switch to completed-but-confirming copy ("Linking completed — confirming the connection…", "This usually takes just a few seconds.") — the waiting copy ("Waiting for you to complete the linking steps…") is stale the moment the user has completed them, and showing it for a potentially 30+-second confirmation window risks "did my completion not register?" panic. The forward slot is empty; the "Re-open linking page" affordance stays available (re-opening the linking page re-enters EB's `AuthDone` redirect — the recovery path when the linking tab was closed before the EB callback fired). The SPA keeps its normal poll cadence through this state; the server owns the confirmation retry schedule (per the `linking-session-polling` capability).
-3. **Done → auto-advance** (poll state `done`): the SPA transitions directly to the AuthProgress step (initiating `POST /api/auth` with the bank triple) with the standard step transition — no intermediate confirmation UI, no user action.
+3. **Done → auto-advance** (poll state `done`): the SPA SHALL stop polling and navigate directly to AuthProgress BEFORE initiating `POST /api/auth` with the bank triple, using the standard step transition — no intermediate confirmation UI, no user action, and no success-triggered second navigation. The auth request's wait belongs to AuthProgress.
 4. **Done but unconfirmed** (poll state `unconfirmed`): the SPA stops polling and shows the manual check button ("I've completed linking") in the forward slot with an honest explainer that the automatic confirmation did not succeed within its retry window (the server attempted for 2 minutes) — today's manual behavior as the fallback. No automatic re-check after this point.
 5. **Cancelled** (poll state `cancelled`): the SPA stops polling and shows a failure panel mirroring the AuthProgress failure-panel pattern (error-tinted `DecisionBox`) with the `cancelled` error-kind copy family (mirroring the auth flow's user-cancellation copy): the linking was cancelled at the bank or consent screen before it was completed, no accounts were linked and no data was shared — with a "Try linking again" action in the forward slot that calls the re-link flow (fresh `POST /api/link-accounts`, fresh authorization URL and sessionid, new tab) and returns the step to the waiting state.
 6. **Failed** (poll state `failed`): the SPA stops polling and shows the same failure-panel structure with the `technical` error-kind copy family (mirroring the auth flow's server-failure copy): the linking could not be completed, the user did nothing wrong, this is usually a temporary disruption on Enable Banking's or the bank's side — with the same "Try linking again" action in the forward slot (same re-link flow, same return to waiting).
 7. **Unavailable** (poll state `unavailable`): the SPA stops polling and silently renders the static manual screen — the same manual actions as the pre-change screen, composed mode-dependently (fresh mode: "Open linking page" primary button in the forward slot and the new-tab explainer; resume/re-open mode: resume one-liner, the re-open quiet action, and the manual check button in the forward slot — the manual check is not offered before the linking tab has been opened, when completion is not yet possible). No error banner: the user cannot fix the polling internals and the manual flow is fully functional.
 
-Polling SHALL stop on: any terminal poll state (`done`, `unconfirmed`, `cancelled`, `failed`, `unavailable` — the `confirming` state is NOT terminal and the loop continues through it at the normal cadence), leaving the step (back navigation / cancel-linking), and view-model disposal. A transient failure of the poll request itself (network blip, timeout) SHALL NOT stop the loop — the SPA keeps polling, and only a received `unavailable` state ends it (mirroring the registration-progress poll convention); a single dropped request must not silently strand the user on the manual screen. The manual check button, wherever shown, calls the existing `GET /api/onboarding/link-status` on demand — that endpoint and its semantics are unchanged. The step SHALL also render the advisory bank-status commitment warning (per the `aspsp-availability-status` capability, touchpoint 2) at the top of the frame below the headline, above the waiting content, when the selected psu_type's status is non-green — linking uses the same per-bank mechanisms as authorization, so the same advisory warning is warranted; the psu_type is already fixed at this step, so the type-specific copy always applies when a status entry exists.
+Polling SHALL stop on: any terminal poll state (`done`, `unconfirmed`, `cancelled`, `failed`, `unavailable` — the `confirming` state is NOT terminal and the loop continues through it at the normal cadence), leaving the step (back navigation / cancel-linking), and view-model disposal. A transient failure of the poll request itself (network blip, timeout) SHALL NOT stop the loop — the SPA keeps polling, and only a received `unavailable` state ends it (mirroring the registration-progress poll convention); a single dropped request must not silently strand the user on the manual screen. The manual check button, wherever shown, calls the existing `GET /api/onboarding/link-status` on demand — that endpoint and its semantics are unchanged. A successful manual completion SHALL navigate to AuthProgress before initiating `POST /api/auth`, exactly like the `done` auto-advance. The re-link flow's poll window is unchanged: the poll remains stopped during `POST /api/link-accounts`, success arms Waiting against the fresh sessionid without starting the poll, and only opening the fresh linking tab restarts polling. The step SHALL also render the advisory bank-status commitment warning (per the `aspsp-availability-status` capability, touchpoint 2) at the top of the frame below the headline, above the waiting content, when the selected psu_type's status is non-green — linking uses the same per-bank mechanisms as authorization, so the same advisory warning is warranted; the psu_type is already fixed at this step, so the type-specific copy always applies when a status entry exists.
 
 #### Scenario: Waiting-state forward slot is tab-opened-dependent
 - **WHEN** the step is active and the poll returns `waiting`
@@ -409,8 +381,8 @@ Polling SHALL stop on: any terminal poll state (`done`, `unconfirmed`, `cancelle
 - **THEN** the SPA renders the spinner layout with the confirming heading ("Linking completed — confirming the connection…") and keeps polling at the normal cadence — the state is not terminal, and the forward slot stays empty with the re-open affordance available
 
 #### Scenario: Auto-advance on confirmed done
-- **WHEN** the poll returns `done`
-- **THEN** the SPA stops polling and transitions directly to the AuthProgress step (initiating authorization with the bank triple) — no intermediate confirmation UI and no user action
+- **WHEN** the poll returns `done` and the subsequent `POST /api/auth` remains in flight
+- **THEN** the SPA has stopped polling and navigated directly to AuthProgress before the request began, where the auth-in-flight button treatment is visible — no intermediate confirmation UI, no user action, and no later success-triggered navigation
 
 #### Scenario: Unconfirmed done shows the manual fallback after the retry window
 - **WHEN** the poll returns `unconfirmed` (the server's automatic confirmation attempts exhausted their 2-minute budget)
@@ -460,13 +432,19 @@ Polling SHALL stop on: any terminal poll state (`done`, `unconfirmed`, `cancelle
 - **WHEN** the SPA cold-boots with a stored `linking_progress` stage whose bank is NOT in the whitelist (an in-flight link of a second bank) while `linking_completed == true` via another bank
 - **THEN** the stage is ignored and the resolver falls through to the resume card for the linked bank — authorizing the unlinked stage bank would fail at EB's side
 
+#### Scenario: Successful manual completion navigates before authorization
+- **WHEN** the manual link-status check reports completion and the subsequent `POST /api/auth` remains in flight
+- **THEN** the SPA displays AuthProgress with its auth-in-flight button treatment before the request completes; it does not hold LinkingProgress visible until the auth response
 
-
-
+#### Scenario: Re-link retry preserves the stopped-poll window
+- **WHEN** a cancelled or failed linking attempt starts a fresh `POST /api/link-accounts`
+- **THEN** polling remains stopped throughout that request, success only arms Waiting against the fresh sessionid, and polling restarts only when the user opens the fresh linking tab
 
 ### Requirement: SPA AuthProgress step
 
-The existing requirement is modified in its back-action semantics and its consent guidance card. **Back action**: the step's back action SHALL adapt to the active flow (per the wizard flow context requirement). For initial-setup and add-bank flows the existing back action is unchanged ("Choose a different bank", wired to the cancel-linking flow). In re-authorization mode the back action SHALL be an abandon-to-dashboard affordance ("Back to dashboard", mirroring the add-mode exit) — never "Choose a different bank": bank selection blocks already-connected banks (per the SPA BankSelection step modification), including the bank being re-authorized, so the default wiring would dead-end the flow. The abandon MAY reuse the cancel-linking machinery (its stage write is a dead letter for a re-authorizing user, and it clears any stale one-shot `authError` — a beneficial cleanup). **Account-selection consequence**: the consent guidance card SHALL state the consequence of the account selection at the bank for every flow. For initial-setup and add-bank flows the card's checklist SHALL be followed by the instruction "Select every account you want to track in BankTeller. To add more accounts later, you will need to authorize this bank again." (bodySmall, `onSurface`, integrated into the guidance card — NOT a standalone DecisionBox: nothing is at stake in these flows, a warning-tier box would create unearned alarm and banner fatigue, and the guidance card is already the dedicated surface explaining the bank's consent page). For re-authorization with stored accounts, the elevated brass `ACCOUNT SELECTION NOTICE` (per the `account-overview` capability's bank-scoped consent health requirement) remains the consequence carrier — a Tier 3 DecisionBox is reserved for consequential choices where stored data is at risk.
+The existing requirement is modified in its authorization-arrival timing, immediate initiation-failure presentation, back-action semantics, and consent guidance card. **Back action**: the step's back action SHALL adapt to the active flow (per the wizard flow context requirement). For initial-setup and add-bank flows the existing back action is unchanged ("Choose a different bank", wired to the cancel-linking flow). In re-authorization mode the back action SHALL be an abandon-to-dashboard affordance ("Back to dashboard", mirroring the add-mode exit) — never "Choose a different bank": bank selection blocks already-connected banks (per the SPA BankSelection step modification), including the bank being re-authorized, so the default wiring would dead-end the flow. The abandon MAY reuse the cancel-linking machinery (its stage write is a dead letter for a re-authorizing user, and it clears any stale one-shot `authError` — a beneficial cleanup). **Account-selection consequence**: the consent guidance card SHALL state the consequence of the account selection at the bank for every flow. For initial-setup and add-bank flows the card's checklist SHALL be followed by the instruction "Select every account you want to track in BankTeller. To add more accounts later, you will need to authorize this bank again." (bodySmall, `onSurface`, integrated into the guidance card — NOT a standalone DecisionBox: nothing is at stake in these flows, a warning-tier box would create unearned alarm and banner fatigue, and the guidance card is already the dedicated surface explaining the bank's consent page). For re-authorization with stored accounts, the elevated brass `ACCOUNT SELECTION NOTICE` (per the `account-overview` capability's bank-scoped consent health requirement) remains the consequence carrier — a Tier 3 DecisionBox is reserved for consequential choices where stored data is at risk.
+
+**Unified arrival and immediate failure**: every in-session authorization initiation SHALL display AuthProgress before `POST /api/auth` begins, including sandbox and already-linked selections, resume continuation, LinkingProgress automatic/manual completion, re-authorization, and retry. A successful initiation response SHALL only arm the redirect URL on the already-displayed step; it SHALL NOT navigate. A first entry SHALL wait for the user's explicit Continue gesture before redirecting, while existing retry/cold-stage clicks retain their armed follow-through. If the initiation request itself fails, the SPA SHALL remain on AuthProgress and show the existing kind-based failure panel using the `technical` copy family with its retry action; the failure SHALL NOT be returned to BankSelection or LinkingProgress as a raw link error, and the raw provider/client message SHALL NOT be rendered as a second error line. Retrying clears the failure for the duration of the new attempt and uses the same in-button wait. Callback-originated failures, cold-boot no-auto-start behavior, and post-callback dashboard notices are unchanged.
 
 **SANDBOX catalog gating (race fix)**: in SANDBOX mode the forward button's enablement SHALL be gated on the sandbox bank being resolvable (`authProgressSandboxBank != null`) while the ASPSP catalog state is `Loading` — the sandbox-credentials popup opens synchronously in the click handler and silently no-ops when the catalog has not landed, so an enabled button during catalog flight can redirect the user without the credentials (the original bug, narrowed to a timing window; the failure-retry path re-exposes it on every attempt). The button SHALL stay MOUNTED in all states (the step's footprint rule — zero layout shift); gating affects `enabled` only. **In-button wait (the single feedback location)**: while gated (catalog flight in SANDBOX mode) or while `POST /api/auth` is in flight (the initial call, a cold-boot stage-restore click, or a failure-retry click, all environments), the disabled forward button SHALL prepend `WaitingIndicator.Inline` (16dp brass ring, 2.0dp stroke) inside its content — leading the always-visible label with an 8dp gap, entering and leaving with a ~150ms fade; the button keeps its height and shape and is never unmounted, collapsed, or replaced, and while waiting its width grows by the indicator's 24dp with the right-aligned footer edge fixed (user ruling, post-implementation: reserving a permanent indicator slot inside every action button would alter every button's footprint app-wide for a transient wait — the footprint rule forbids gratuitous reservation, so the transient 24dp growth is the honest form; the enabled button never shows the indicator) (the §8.5 carve-out: the prohibition covers unmounting, collapsing, and replacing, never a leading indicator inside the mounted button — the in-button wait pattern, Pattern B of the wait-pattern boundary rule). This one mechanism is the step's ONLY wait feedback — no panel-slot placeholder card, no secondary status row (both models from earlier revisions are withdrawn; the design document records the withdrawal history). **Tooltips**: only on the disabled button, one per wait state — catalog flight: "Loading bank details…"; auth call in flight (initial or retry): "Contacting \<Bank Name\>…" ("Contacting your bank…" when the name is unresolved). Both glanceable (short-dismiss). The ENABLED button never carries a tooltip in any state (the tooltip justification principle — a labeled, enabled button that does what its label says needs none; the designer round-3 ruling's re-proposed enabled-state tooltips are explicitly overridden by this principle). **Catalog failure**: when the catalog state resolves to `Error` or the sandbox bank resolves to null, the panel slot SHALL render a failure card in the `SandboxCredentialsPanel`'s `OutlinedCard` frame — eyebrow "SANDBOX ACCESS" (`brassText`), honest copy ("Sandbox test credentials could not be loaded. You can view test credentials directly in the Enable Banking documentation."), and the existing `DocsLink` component to the Enable Banking sandbox documentation — and the forward button SHALL enable ungated with NO prepended spinner and NO tooltip (a catalog failure never dead-ends the step; the manual path keeps the user operable; the failure card carries the caveat). **Semantics**: the in-button indicator carries progressbar semantics (`progressBarRangeInfo` set to indeterminate — `Role.Progressbar` does not exist at this Compose version; the indicator applies what `progressSemantics()` sets); the disabled button's state description reads its wait copy.
 
@@ -505,6 +483,22 @@ The existing requirement is modified in its back-action semantics and its consen
 - **WHEN** the forward button is enabled in any state (catalog resolved, catalog-failure fallback, redirect armed)
 - **THEN** it renders with its label only — no spinner, no tooltip — per the tooltip justification principle
 
+#### Scenario: Every in-session arrival is navigate-first
+- **WHEN** any in-session entry starts `POST /api/auth` and the response is still pending
+- **THEN** AuthProgress is already the visible step with its readable content mounted and the disabled forward button showing the in-button wait; the eventual success response arms Continue without performing another navigation
+
+#### Scenario: Immediate initiation failure uses the AuthProgress failure panel
+- **WHEN** `POST /api/auth` fails after a direct selection, linking completion, re-authorization, or retry
+- **THEN** the user remains on AuthProgress and sees the technical kind-based failure panel with a working retry, not a raw link error on the originating step or a second raw error line
+
+#### Scenario: Retry from an immediate initiation failure keeps the same contract
+- **WHEN** the user activates retry after an immediate initiation failure and the new request is in flight
+- **THEN** the failure clears for the attempt, the same step shows the in-button wait, and success follows the existing armed redirect flow without returning to the originating step
+
+#### Scenario: First arrival still requires explicit Continue
+- **WHEN** a first sandbox, already-linked, resume, or LinkingProgress entry receives a successful auth response
+- **THEN** the redirect URL only enables "Continue to your bank"; the SPA does not redirect until the user clicks it, and a sandbox popup still opens synchronously from that click
+
 ### Requirement: Consent Preview Info Box (Tier 4)
 The `AuthProgress` consent preview SHALL render inside the `DecisionBox` component (per design D15). The `DecisionBox` SHALL accept an optional trailing accessory content slot (`{ total() }`); `AuthProgress` places the secondary "Back to bank selection" pill button followed by a one-line "same-tab redirect" warning inside this slot. The info box SHALL be placed so it conforms to DESIGN-LANGUAGE §7 (outcome box position).
 
@@ -515,10 +509,6 @@ The `AuthProgress` consent preview SHALL render inside the `DecisionBox` compone
 #### Scenario: DecisionBox trailing slot
 - **WHEN** the consumer supplies trailing accessory content
 - **THEN** the `DecisionBox` places it to the right of the item row on wide layouts (per D15), vertically stacked with the item row on the Form width
-
-
-
-
 
 ### Requirement: Linking Open/Re-open Flow
 The existing requirement is modified: the `LinkingProgress` step SHALL treat opening the Enable Banking linking page and re-opening it as a single affordance inside `WizardScaffold`. Content SHALL explain that linking happens in **a new tab** (Tier 2 explanation). In the **fresh-link entry** (the step entered directly after a successful `POST /api/link-accounts`, linking tab not yet opened), the step SHALL show an "Open linking page" primary button — a direct user gesture, the only popup-blocker-safe way to open the tab; once the tab has been opened (or on resume/re-open entry), the affordance becomes the waiting layout's subdued "Re-open linking page" quiet action (per the SPA LinkingProgress step requirement's waiting state), available in the `waiting`, `confirming`, `unconfirmed`, and `unavailable` poll states so the user can recover from accidentally closing the linking tab — the `cancelled` and `failed` failure panels carry only the "Try linking again" action (the accidental-close info-box copy is incongruous on a failure panel and would duplicate the retry's effect). The fresh-entry "Open linking page" primary button SHALL be placed in the wizard footer's primary forward slot — it is the step's main action, and the wizard pattern places every step's main action there (body placement made the single most critical action read as optional); it is a standard forward `ActionButton` exactly matching the other steps' forward buttons (no special styling, no external-link icon), and the footer click is a direct user gesture, so opening the tab via `window.open` remains popup-blocker-safe. The forward slot is a function of the poll state and the tab-opened flag: in the `waiting` state it carries "Open linking page" while the linking tab has not yet been opened and is empty once it has (the manual check is hidden while polling is healthy); the "I've completed linking, authorize now" manual check action occupies it in the `unconfirmed` state and in the `unavailable` state once the tab has been opened (completion is not yet possible before the tab is opened); in the `cancelled` and `failed` states it carries the "Try linking again" action. The wizard one-liner SHALL switch with the tab-opened flag and the poll state (fresh entry: the redirect explanation ending "click below to open the connection page in a new window"; tab opened with polling active — `waiting`, `confirming`, `done`: "Complete the connection in the Enable Banking window. This page will advance automatically once confirmed.") so the forward button's disappearance is explained by the visible content change rather than reading as a glitch. In the poll states where polling has STOPPED, the one-liner SHALL NOT promise automatic advancement (it would be false — the SPA no longer polls): `unconfirmed` gets copy pointing at the manual check, `unavailable` gets the resume one-liner ("Account linking was started in a previous session. If you've completed linking in the Enable Banking control panel, click below to continue to authorization." per design D9(6)), and `cancelled`/`failed` get copy deferring to the failure panel in the body. The flow-level error banner on this step SHALL be restricted to **linking-flow errors** (the `link-status` check failing or reporting not-linked, and linking-page errors) — authorization failures (`auth_error`) no longer surface here: they route to the AuthProgress step per the `auth_failed` flag (see the SPA AuthProgress step requirement), and the raw `auth_error` value SHALL NOT be rendered.
@@ -535,10 +525,6 @@ The existing requirement is modified: the `LinkingProgress` step SHALL treat ope
 - **WHEN** a linking-flow error message is present on `LinkingProgress`
 - **THEN** it renders at the top of the `WizardScaffold` frame, below the headline and above the explanatory body text, using the design-system `DecisionBox` banner pattern — authorization failures never render here (they route to AuthProgress)
 
-
-
-
-
 ### Requirement: Sandbox onboarding completion
 
 The system SHALL treat account authorization as required for onboarding completion regardless of the registration environment: a sandbox application auto-activates on registration, but onboarding is not complete until at least one `eb_sessions` row exists. Consequences: (1) the route resolver's sandbox auto-activation rung is removed — a session-less sandbox user routes to `bank_selection` (the connect flow entry) via the whitelist rungs (per the `onboarding-view-position` capability's server-resolved onboarding route modification); (2) the SPA continues the connect flow after sandbox registration (per the onboarding completion endpoint modification); (3) the connect flow for sandbox skips account linking (per the SPA BankSelection step modification); (4) sandbox authorization failures and mid-authorization reloads surface through the extended `auth_failed` derivation and stage honoring. Rationale: the account overview is the product — a user without an authorized session has no usable dashboard; and requiring authorization uniformly deletes the session-less user class, collapsing the class-dependent reload and failure machinery the add-bank flow would otherwise need. **Precision note (D18)**: the completion condition is UNCHANGED — "at least one `eb_sessions` row" remains what completes onboarding, exactly as this requirement's non-goal states. The resolver's dashboard RUNG keys on the ever-onboarded marker instead (per the `onboarding-view-position` capability's server-resolved onboarding route modification: set at first authorization, cleared only by the re-registration purge) — so removing the last connection routes an ever-onboarded user to the dashboard's standing empty state rather than regressing to the wizard. Completion and routing are distinct concerns: the marker records that onboarding was ever completed; it never re-completes or un-completes it.
@@ -554,10 +540,6 @@ The system SHALL treat account authorization as required for onboarding completi
 #### Scenario: Completion survives remove-all
 - **WHEN** an ever-onboarded user removes their last connection (zero `eb_sessions` rows, marker set)
 - **THEN** onboarding remains completed — the user routes to the dashboard's standing empty state; the completion condition's "at least one row" applies at completion time, and the marker carries the completed state forward
-
-
-
-
 
 ### Requirement: Wizard initial-import step
 
@@ -635,10 +617,6 @@ Mode separation: the add-flow SHALL reuse the wizard's connect steps (bank selec
 - **WHEN** the user returns from the bank's authorization page via the callback URL after starting an add-flow
 - **THEN** the callback processes the result identically to an onboarding authorization (no mode parameter on the URL), and the post-callback cold boot routes entirely from server-side state: on success the import step runs for the newly authorized session (confined in the dashboard's content zone with the bar visible) before the dashboard; on failure the dashboard shows the auth-failure notice
 
-
-
-
-
 ### Requirement: Wizard flow context
 
 The wizard chrome (eyebrow, progress indicator, title, one-liner) SHALL reflect the active flow, never a hard-coded maximum: the same wizard steps are reused by flows of different lengths and purposes, and the chrome is the only place the user learns what they are doing — the steps themselves feel identical across flows. The SPA SHALL derive the flow context from client-side state it already holds: (1) **re-authorization** — entered from the consent-dead notice with the bank pre-selected (per the `account-overview` capability's consent health requirement); (2) **add-bank** — the client-side add-mode flag (per the add-bank entry point requirement); (3) **initial setup** — everything else (resolver-driven onboarding), split by the registration environment into production and sandbox variants.
@@ -667,10 +645,6 @@ The wizard chrome (eyebrow, progress indicator, title, one-liner) SHALL reflect 
 - **WHEN** a production user advances through initial setup
 - **THEN** the eyebrow reads "INITIAL SETUP · STEP N OF 8" and the indicator renders 8 nodes — the flow's full sequence, prefixed with the flow identity
 
-
-
-
-
 ### Requirement: Sandbox credentials panel
 
 In the sandbox environment, the wizard's AuthProgress step SHALL render a sandbox credentials panel for the selected bank when the bank's list entry carries sandbox users: a Tier 4 Info Box (per DESIGN-LANGUAGE §4 — OutlinedCard, surfaceContainer background, 1dp hairline outline, medium corner radius) with the eyebrow `SANDBOX TEST CREDENTIALS` (brass, uppercase, labelSmall), the one-liner "Use these test credentials at the bank's login page." (bodySmall, onSurfaceVariant), and one key-value ledger row per credential field — Username, Password, and, when the selected user carries an OTP, One-time code with the helper "Enter when prompted for two-factor authentication." Values SHALL render in cleartext mono figures (public test dummies — masking adds no security) with a per-field copy button in the inline icon-action tier (DESIGN-LANGUAGE §6.1.1: 24×24dp footprint, 14dp copy icon, `shapes.small` bounded ripple, opt-out of the 48dp minimum interactive size via `LocalMinimumInteractiveComponentSize provides Dp.Unspecified` — the button never inflates the row beyond its natural text height; emerald check confirmation for ~1.5s, tooltip "Copied", both preserved at the smaller size); no copy-all action exists (bank portals have separate input fields). When the bank carries multiple sandbox users, a FilterChip row ("User 1", "User 2", …) SHALL switch the displayed user's values in place (default: the first user). The panel SHALL render only on the AuthProgress step (above the consent explainer) — the single point where credentials are consumed: the step's forward action redirects to the bank's login page, so an earlier placement would only shuffle layout while the user browses banks (banks differ in credential scheme — user count, OTP row, credential-less variant) — and SHALL persist across auth retries (alongside the failure panel). The panel footer SHALL carry the auto-open note (per the sandbox credentials popup route requirement) and, after a hairline divider, the link "View Enable Banking sandbox documentation ↗" (labelSmall, primary, 14dp OpenInNew icon, opens in a new tab). The documentation link and the "Pop out" affordance SHALL use the extra-small inline text-button treatment (DESIGN-LANGUAGE §6.1.1): 28dp container height, `labelSmall` typography, 14dp icon, `shapes.small`, trimmed content padding (8dp horizontal, 2dp vertical — the documentation link uses 0dp start padding so it aligns flush with the credential rows above the divider), and opt-out of the 48×48dp minimum interactive component size (`LocalMinimumInteractiveComponentSize provides Dp.Unspecified` — the visual bounds are the touch target). These two auxiliary affordances are exempt from the 44×44dp mobile touch-target rule; the copy buttons share the exemption — the 24×24dp footprint applies on desktop and mobile alike (WCAG 2.5.8: the trailing placement and row spacing separate the targets, and a 44dp box beside a single-line mono value would destroy the ledger density).
@@ -698,10 +672,6 @@ The sandbox bank list SHALL present itself honestly: a quiet orientation line ab
 #### Scenario: Panel persists across an auth retry
 - **WHEN** an authorization attempt fails and the AuthProgress failure panel renders
 - **THEN** the credentials panel remains visible alongside it
-
-
-
-
 
 ### Requirement: Sandbox credentials popup route
 
@@ -779,10 +749,6 @@ Edge cases — the route SHALL specify a presentation for every failure mode. It
 - **WHEN** the route resolves a whitelisted credential-less bank
 - **THEN** the `SANDBOX ACCESS` presentation renders, same as the in-wizard panel
 
-
-
-
-
 ### Requirement: Zero-account notice on first-connection import
 
 The wizard's initial-import step SHALL detect the zero-account condition on the onboarding first connection ONLY — when the first `eb_sessions` row ever created yields an empty account list at import. The "first connection ever" predicate SHALL derive from a server-side first-connection signal: the auth callback computes "this pending import belongs to the first-ever connection" at the merge (inside the merge transaction: a 0→1 `eb_sessions` transition for a user who has NEVER onboarded — transition AND ever-onboarded marker absent; the marker survives connection removal by design, so a remove-all-then-reconnect's bare 0→1 transition does NOT arm the signal, while a post-re-registration connect does — the purge clears the marker) and carries it alongside the pending-initial-import one-shot — exposed to the SPA on the state read and consumed with it. The CURRENT marker value CANNOT serve as the predicate: the marker flips to true inside the merge transaction at the callback, BEFORE the redirect cold boot lets the SPA read it — keying the detection on the post-merge marker read makes the genuine first connection indistinguishable from an ever-onboarded reconnect (the marker reads true in both cases) and the notice unreachable on its only intended path. The signal-based predicate also makes the remove-all-then-reconnect case honest by construction: the surviving marker gates the signal, and the notice MUST NOT fire even when the wiped client mode flags read onboarding-mode on the redirect path. (The ever-onboarded marker retains its routing role unchanged — resolver rung and auth-failure guard; only the notice's first-connection truth moves to the signal.) (Transitional tolerance: when the first-connection signal is absent — a server predating the change — the detection falls back to the ever-onboarded-marker reading, itself falling back to the mode-snapshot behavior when that is absent too; the tolerances exist only until the signal is present, never as parallel derivations.) The detection SHALL NOT fire in add-mode (the system is already working — the user can act on the empty result from the dashboard's standing empty state) nor on re-authorization (narrowing to zero accounts is covered by the missing-accounts dialog per the `bank-connection-management` capability). The notice is suggestive, never gating: the connection SHALL be stored regardless of the user's choice — the onboarding completion condition does NOT change (a bank returning an empty list can be a bank-side glitch; gating onboarding completion on a system state outside BankTeller's control violates the intent principle). The import step SHALL render a brass `DecisionBox` (Tier 3) with reassuring copy: the authorization succeeded and is stored; most banks require explicitly ticking accounts during the bank's own authorization flow. The footer offers "Continue to dashboard" (quiet, left) and "Connect another bank" (loud forward, right — re-enters bank selection mid-flow; the just-connected bank correctly appears blocked-connected there per the SPA BankSelection step modification in this change).
@@ -806,11 +772,6 @@ The wizard's initial-import step SHALL detect the zero-account condition on the 
 #### Scenario: Remove-all-then-reconnect does not re-fire the notice
 - **WHEN** an ever-onboarded user removes all connections (the session rows are deleted; the ever-onboarded marker SURVIVES the removal by design), then reconnects a bank whose authorization shares zero accounts, and the redirect cold boot wipes the client mode flags
 - **THEN** the merge IS a 0→1 session transition, but the surviving marker gates the first-connection signal (the signal fires only on a transition for a user who has NEVER onboarded — marker absent), and the notice does NOT fire — the connection is an add-flow connection regardless of what the wiped mode snapshot reads
-
-
-
-
-
 
 ### Requirement: Persisted flow records for bank-redirect flows
 
@@ -863,3 +824,4 @@ The Enable Banking auth callback (`GET /enable-banking-callback` with `code` + `
 #### Scenario: New attempt supersedes a pending outcome
 - **WHEN** the owner starts a new `POST /api/auth` while a previous attempt's failure outcome is still unconsumed
 - **THEN** the pending outcome is discarded — only the latest attempt's outcome can ever surface
+

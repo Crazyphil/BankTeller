@@ -247,13 +247,21 @@ class AppViewModel(
         private set
 
     /**
-     * The bank triple the AuthProgress retry actions target: the
+     * The bank triple the AuthProgress retry/wait actions target: the
      * re-authorization bank when a re-auth flow is active, otherwise the
-     * server-stored stage bank (cold-boot restore).
+     * server-stored stage bank (cold-boot restore), otherwise —
+     * unify-auth-flow D2 — the current bank-list selection, so a
+     * first-time add/onboarding entry (no re-auth bank, no stored stage)
+     * still has a mounted forward action while POST /api/auth is in flight
+     * and after an immediate initiation failure. The same precedence
+     * [retryAuth] already uses, extended by one rung.
      */
     val authRetryBank: SelectedBank?
         get() = reAuthBank?.let { SelectedBank(it.name, it.country, it.psuType) }
             ?: stageBankFromState
+            ?: selectedAspsp?.let {
+                SelectedBank(aspspName = it.name, aspspCountry = it.country, psuType = selectedPsuType)
+            }
 
     /**
      * The re-authorization bank looked up in the loaded ASPSP catalog (for
@@ -3279,20 +3287,67 @@ class AppViewModel(
         startAuth(aspspName, aspspCountry, selectedPsuType)
     }
 
+    /**
+     * Starts the authorization request (POST /api/auth) — the SINGLE
+     * navigate-first boundary (unify-auth-flow D1): after the caller's
+     * bank/PSU validation has succeeded, this function synchronously
+     * clears stale redirect/failure state and selects
+     * [OnboardingStep.AuthProgress] BEFORE raising the busy flag or
+     * launching the request coroutine, so every in-session entry path
+     * (sandbox selection, already-linked/resume selection, LinkingProgress
+     * automatic/manual completion, re-authorization, and retry) waits on
+     * the already-displayed AuthProgress step instead of the step it is
+     * about to leave. On success ONLY the redirect URL is armed — the
+     * success branch never navigates; a first entry waits for the user's
+     * explicit Continue, while the retry/cold-stage click handlers keep
+     * their armed follow-through.
+     *
+     * An immediate initiation failure (unify-auth-flow D3) stays on
+     * AuthProgress as the in-session technical failure state consumed by
+     * the existing kind-based AuthFailurePanel: [authFailed] +
+     * [authErrorKind] = "technical". The raw provider/client message is
+     * recorded in [authError] as diagnostics ONLY — it is never rendered
+     * (neither here nor as a second error line), and [linkError] is left
+     * clear so the failure presentation cannot leak back onto
+     * BankSelection/LinkingProgress. Callback-originated failure routing,
+     * cold-boot no-auto-start behavior, and the dashboard one-shot
+     * notices are unchanged.
+     */
     fun startAuth(aspspName: String, aspspCountry: String, psuType: String) {
-        isLoading = true
+        // Navigate-first, synchronously: clear stale redirect/failure state
+        // and select AuthProgress before raising busy state or launching
+        // the request — the caller has already validated the bank triple.
+        authRedirectUrl = null
         linkError = null
         authError = null
+        authFailed = false
+        authErrorKind = null
+        authorizationId = null
+        onboardingStep = OnboardingStep.AuthProgress
+        isLoading = true
         viewModelScope.launch {
             val result = apiClient.startAuth(aspspName, aspspCountry, psuType)
             isLoading = false
             when (result) {
                 is StartAuthResult.Ok -> {
+                    // Success only ARMS the redirect URL on the
+                    // already-displayed step — no navigation. The AuthProgress
+                    // forward action enables Continue from the armed URL
+                    // (first entry) or follows through when the click handler
+                    // armed the redirect (retry / cold-stage restore).
                     authRedirectUrl = result.url
-                    onboardingStep = OnboardingStep.AuthProgress
                 }
                 is StartAuthResult.Error -> {
-                    linkError = result.message
+                    // Immediate initiation failure (D3): the in-session
+                    // technical failure state drives the existing
+                    // kind-based AuthFailurePanel with its retry. The raw
+                    // message is diagnostics-only (never rendered); linkError
+                    // stays clear so no raw error appears on the step the
+                    // user has already left.
+                    authError = result.message
+                    authFailed = true
+                    authErrorKind = "technical"
+                    authorizationId = null
                 }
             }
         }
