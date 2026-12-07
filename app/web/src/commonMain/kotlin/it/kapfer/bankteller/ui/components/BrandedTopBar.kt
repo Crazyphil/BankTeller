@@ -9,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import it.kapfer.bankteller.frauncesFamily
 import it.kapfer.bankteller.ui.theme.Dimens
 
@@ -42,10 +43,16 @@ fun BrandedTopBar(
             BrandLogo(size = Dimens.lg)
             Text(
                 text = "BankTeller",
-                // The wordmark is ALWAYS Fraunces (§6.4's assets rule): the
-                // titleMedium ROLE provides the scale (16sp) and weight
-                // (Medium), the family overrides to Fraunces.
+                // The wordmark is ALWAYS Fraunces (§6.4's assets rule) at the
+                // titleMedium scale. Weight: SemiBold (user ruling on the B-bar
+                // finding — at Medium, Fraunces designs the capital B's middle
+                // bar thinner than the lowercase crossbars: measured 1px vs 2px
+                // at 64px, sub-pixel at 16sp, reading as faint/absent. At
+                // SemiBold the bar matches the crossbar thickness and renders
+                // solid; the weight also matches the screen-title class,
+                // unifying the brand serif.
                 style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
                     fontFamily = frauncesFamily(),
                 ),
             )
