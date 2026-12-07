@@ -1450,10 +1450,22 @@ private fun PinnedFilterDeck(
                         // Keep M3's localized title copy, restyle it with the
                         // app's dialog-title role (the AlertDialog precedent)
                         // instead of the component's default label look.
+                        // Paddings are M3's OWN DatePickerTitlePadding
+                        // (start 24, top 16, end 12) — the custom composable
+                        // replaces the default title content, so it carries
+                        // the component's own header metrics (the review
+                        // findings: the hand-picked start=64 wasted 40dp on
+                        // a leading icon that does not exist, and the
+                        // missing top inset sat the title flush at the
+                        // dialog's top edge).
                         ProvideTextStyle(MaterialTheme.typography.headlineSmall) {
                             DateRangePickerDefaults.DateRangePickerTitle(
                                 displayMode = rangeState.displayMode,
-                                modifier = Modifier.padding(start = 64.dp, end = 12.dp),
+                                modifier = Modifier.padding(
+                                    start = 24.dp,
+                                    top = 16.dp,
+                                    end = 12.dp,
+                                ),
                                 contentColor = MaterialTheme.colorScheme.onSurface,
                             )
                         }
@@ -1479,7 +1491,13 @@ private fun PinnedFilterDeck(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 64.dp, end = 12.dp, bottom = 12.dp)
+                                // M3's OWN DatePickerHeadlinePadding (start
+                                // 24, top 0, end 12, bottom 12) — start 24
+                                // (not the former hand-picked 64) leaves the
+                                // label the width it needs for two-digit date
+                                // ranges ("10. Dez. 2026 – 31. Dez. 2026")
+                                // beside the mode toggle without ellipsizing.
+                                .padding(start = 24.dp, end = 12.dp, bottom = 12.dp)
                                 .semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     },
