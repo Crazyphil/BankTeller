@@ -90,7 +90,7 @@ Three font families, each with a distinct role. All served as **variable fonts i
 
 **Font loading**: Use `preloadFont()` (experimental, CMP 1.8.0+) to avoid FOUT on initial render. Add `<link rel="preload">` tags in `index.html` for critical fonts.
 
-**Financial figures**: Always mono, tabular figures (`fontFeatureSettings = "tnum"`), right-aligned in lists. Monetary numbers render in the user's locale format with the ISO currency code suffix (`1.234,56 EUR` for a German-locale user, `1,234.56 EUR` for English-UK) — locale currency symbols remain rejected. Internal values stay raw; only display formatting localizes (§1's regional-data guardrail).
+**Financial figures**: Always mono, tabular figures (`fontFeatureSettings = "tnum"`), right-aligned in lists. Monetary numbers render in the user's locale format with the ISO currency code suffix (`1.234,56 EUR` for a German-locale user, `1,234.56 EUR` for English-UK) — locale currency symbols remain rejected. Internal values stay raw; only display formatting localizes (§1's regional-data guardrail). **Font-family guardrail**: the platform-generic font constants (`FontFamily.Monospace`, `FontFamily.SansSerif`, `FontFamily.Serif`) are BANNED in this codebase — they resolve inconsistently across platforms (wasm's `Monospace` resolution to SansSerif is the observed proof: the figure renders in the default sans font, not mono at all). All font references go through the bundled families in `Fonts.kt` (`jetBrainsMonoFamily()`, `interFamily()`, `frauncesFamily()`), which resolve identically on every target.
 
 #### Heading classes
 

@@ -111,7 +111,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -1020,7 +1020,13 @@ private fun EndOfStreamStamp(totalCount: Long) {
     ) {
         Text(
             text = TransactionsLogic.formatEndOfStreamStamp(totalCount),
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            // Bundled JetBrains Mono (the §2.2 guardrail bans platform-generic
+            // font constants — wasm's Monospace resolves to SansSerif; a count,
+            // mono per §6.1.13, tnum harmless here).
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = jetBrainsMonoFamily(),
+                fontFeatureSettings = "tnum",
+            ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -1954,8 +1960,13 @@ private fun RunningBalanceFigures(result: TransactionsLogic.RunningBalanceResult
                 ordered.forEach { (currency, amount) ->
                     Text(
                         text = formatAmountNumberForLocale(amount.toString(), currency, localeTag),
+                        // Bundled JetBrains Mono + tnum (the §2.2 guardrail bans
+                        // platform-generic font constants — wasm's Monospace
+                        // resolves to SansSerif; tabular figures keep the shared
+                        // right edge and decimal column).
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = jetBrainsMonoFamily(),
+                            fontFeatureSettings = "tnum",
                         ),
                         color = figureColor,
                         maxLines = 1,
@@ -1967,7 +1978,8 @@ private fun RunningBalanceFigures(result: TransactionsLogic.RunningBalanceResult
                     Text(
                         text = currency,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = jetBrainsMonoFamily(),
+                            fontFeatureSettings = "tnum",
                         ),
                         color = figureColor,
                         maxLines = 1,
@@ -2354,8 +2366,13 @@ fun TransactionRow(item: TransactionItem) {
             ) {
                 Text(
                     text = amountText,
+                    // Bundled JetBrains Mono + tnum (§2.2, §6.1.10 — the §2.2
+                    // guardrail bans platform-generic font constants: wasm's
+                    // Monospace resolves to SansSerif, not mono at all; tabular
+                    // figures align the amount column down the stream).
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = jetBrainsMonoFamily(),
+                        fontFeatureSettings = "tnum",
                         fontStyle = if (isPending) FontStyle.Italic else FontStyle.Normal,
                     ),
                     color = amountColor,
@@ -2538,6 +2555,21 @@ private fun TransactionDetailDrawer(item: TransactionItem) {
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Column(modifier = Modifier.padding(Dimens.md)) {
+            // Amount row (review-pass ruling, task 3.7): the drawer's primary
+            // financial figure, rendered — previously the amount existed only
+            // in the copy-export string. JetBrains Mono + tnum per §2.2's
+            // financial-figures rule (the same mono ledger font as the
+            // dashboard hero and the row amounts).
+            DetailMetaRow(
+                label = "Amount",
+                value = TransactionsLogic.formatAmountText(item.amount, item.currency, isCredit, localeTag),
+                valueStyle = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = jetBrainsMonoFamily(),
+                    fontFeatureSettings = "tnum",
+                ),
+            )
+            Spacer(modifier = Modifier.height(Dimens.sm))
+
             // Remittance lines if present
             if (item.remittanceInformation.isNotEmpty()) {
                 Text(
@@ -2630,7 +2662,7 @@ private fun TransactionDetailDrawer(item: TransactionItem) {
 }
 
 @Composable
-private fun DetailMetaRow(label: String, value: String) {
+private fun DetailMetaRow(label: String, value: String, valueStyle: TextStyle? = null) {
     Column(modifier = Modifier.padding(vertical = 2.dp)) {
         Text(
             text = label,
@@ -2639,7 +2671,9 @@ private fun DetailMetaRow(label: String, value: String) {
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall,
+            // Default: the drawer's body style. The Amount row passes the
+            // mono-ledger override (§2.2 financial figures, task 3.7).
+            style = valueStyle ?: MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
