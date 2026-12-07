@@ -595,11 +595,11 @@ The app mark is the **Sovereign Ledger**: an open ledger book — brass double-r
 | Surface | Lockup | Size |
 |---|---|---|
 | Login | Icon + wordmark (Fraunces `headlineMedium`), centered, above the form | 48 dp |
-| BrandedTopBar (dashboard, onboarding) | Icon + wordmark (Fraunces, 18sp SemiBold, −0.01em tracking), left-aligned | 24 dp |
+| BrandedTopBar (dashboard, onboarding) | Icon + wordmark (Fraunces, 18sp Medium, −0.01em tracking), left-aligned | 24 dp |
 | Legal pages (privacy, terms) | Letterhead: icon + wordmark + brass double-rule hairline, top of reading column | 32 dp |
 | Callback | Same lockup as login, above the status card — shown in BOTH success and error states | 48 dp |
 
-**Lockup-size ramp** (D12): 48dp logo→28sp, 32dp→24sp, 24dp→18sp — the two smaller lockups share the identical 4:3 logo-to-text ratio (1.33). The top-bar wordmark's 18sp is the physical-evidence ruling: Fraunces's B middle bar is a sub-pixel stroke at 16sp in every weight (weight sweeps saturate), while at 18sp it crosses the rasterization threshold and renders solid.
+**Lockup-size ramp** (D12): 48dp logo→28sp, 32dp→24sp, 24dp→18sp — the two smaller lockups share the identical 4:3 logo-to-text ratio (1.33). The top-bar wordmark's 18sp is the physical-evidence ruling: Fraunces's B middle bar is a sub-pixel stroke at 16sp in every weight (weight sweeps saturate), while at 18sp it crosses the rasterization threshold and renders solid. Weight: Medium — the follow-up user finding (SemiBold read bolder than every other wordmark; the login/legal lockups compose Normal); at 18sp the bar stays solid at Medium (verified by rendering — two solid rows, stronger than the 24sp Normal letterhead's own bar), so the size ruling buys the weight reduction.
 
 Branding is deliberately absent inside wizard step content — the wizard shell (§5) is its own identity; chrome-level branding lives in the top bar.
 

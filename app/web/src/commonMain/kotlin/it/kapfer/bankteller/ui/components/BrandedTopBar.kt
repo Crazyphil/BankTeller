@@ -50,14 +50,16 @@ fun BrandedTopBar(
             BrandLogo(size = Dimens.lg)
             Text(
                 text = "BankTeller",
-                // D12 (18sp ruling): the logotype composition — Fraunces
-                // SemiBold at 18sp with -0.01em tracking. The size is the
-                // decisive lever for the B's middle bar (sub-pixel at 16sp in
-                // every weight; solid at 18sp) and restores the ramp's 4:3
-                // logo-to-text ratio.
+                // D12 (18sp ruling): the logotype composition — Fraunces at
+                // 18sp with -0.01em tracking. Weight: Medium — the follow-up
+                // user finding (the SemiBold read bolder than every other
+                // wordmark; the login/legal lockups all compose Normal).
+                // Medium keeps the B's middle bar above the faint class at
+                // 18sp (the size ruling's decisive lever) while materially
+                // lightening the wordmark toward the family's weight.
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     fontFamily = frauncesFamily(),
                     letterSpacing = (-0.01).em,
                 ),
