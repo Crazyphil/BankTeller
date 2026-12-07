@@ -100,7 +100,7 @@ import it.kapfer.bankteller.ui.components.ScreenShell
 import it.kapfer.bankteller.ui.components.WaitingIndicator
 import it.kapfer.bankteller.ui.components.semantics.StatusText
 import it.kapfer.bankteller.ui.components.semantics.collectionInfo
-import it.kapfer.bankteller.ui.components.semantics.screenHeading
+import it.kapfer.bankteller.ui.components.TopLevelPage
 import it.kapfer.bankteller.ui.components.semantics.semanticIconAction
 import it.kapfer.bankteller.ui.components.BrandedTopBar
 import it.kapfer.bankteller.ui.components.ThemeToggle
@@ -195,10 +195,29 @@ fun DashboardScreen(viewModel: AppViewModel) {
             )
         },
     ) {
+        // Standardized page structure (review-pass ruling): the title
+        // block and content compose through TopLevelPage — the shared
+        // top inset + screenPadding horizontal + md title-to-content
+        // contract, identical on every top-level surface. Wraps (no
+        // fillMaxSize) so the shell's scrollable zone scrolls it.
+        TopLevelPage(title = "Dashboard") {
+            DashboardBody(viewModel)
+        }
+    }
+}
+
+/**
+ * The dashboard's content flow beneath the standardized title block.
+ * Branch keys and treatment compositions are unchanged from the
+ * pre-standardization body — only the title block moved into
+ * [TopLevelPage].
+ */
+@Composable
+private fun DashboardBody(viewModel: AppViewModel) {
         // Wizard initial-import step (spec: wizard-initial-import; task
         // 11.11's confinement ruling): transient client state — the
         // resolver returned dashboard with the one-shot signal consumed.
-        // CONFINED to the content zone: the greeting renders above it
+        // CONFINED to the content zone: the title renders above it
         // (mirroring the standing empty state's structure — the zone is
         // the user's dashboard, never a detached blank canvas), the tab
         // bar stays live, and the step's state persists across tab-away
@@ -208,14 +227,11 @@ fun DashboardScreen(viewModel: AppViewModel) {
         // dashboard" / "Connect another bank" (no gating: the connection
         // is stored regardless).
         if (viewModel.importInProgress || viewModel.importFailed || viewModel.zeroAccountNoticeBank != null) {
-            Greeting(viewModel.username)
             ImportStep(viewModel)
-            return@ScreenShell
+            return
         }
 
         val data = viewModel.accountsData
-
-        Greeting(viewModel.username)
 
         // Auth-failure notice (tasks 7.5/9.5): the one-shot authError/
         // authErrorKind signals surface here as a kind-based DecisionBox
@@ -235,7 +251,7 @@ fun DashboardScreen(viewModel: AppViewModel) {
         if (data == null) {
             // First fetch still in flight — quiet zone wait, no fake numbers.
             WaitingIndicator.Zone()
-            return@ScreenShell
+            return
         }
 
         val banks = data.banks
@@ -266,17 +282,29 @@ fun DashboardScreen(viewModel: AppViewModel) {
                 Spacer(modifier = Modifier.height(Dimens.lg))
                 ActionButton(onClick = { viewModel.startAddBankFlow() }, label = "Connect a bank")
             }
-            return@ScreenShell
+            return
         }
 
-        HeroTotal(
-            banks,
-            syncing = viewModel.refreshRequested || viewModel.accountsData?.syncInProgress == true,
-        )
+        // Hero block (spec: account-overview — the dashboard's visual
+        // anchor): the hero total and the metadata strip keep their
+        // established CENTERED composition beneath the left-aligned
+        // screen title — the shell's content zone previously centered
+        // them; with the standardized Start-aligned page column, the
+        // centering is explicit here (the title block's page-structure
+        // contract governs the TITLE, not the hero beneath).
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            HeroTotal(
+                banks,
+                syncing = viewModel.refreshRequested || viewModel.accountsData?.syncInProgress == true,
+            )
 
-        Spacer(modifier = Modifier.height(Dimens.md))
+            Spacer(modifier = Modifier.height(Dimens.md))
 
-        MetadataStrip(viewModel, banks)
+            MetadataStrip(viewModel, banks)
+        }
 
         // Consent health notice (bank-scoped, 7-day threshold): top-level
         // DecisionBox only when a bank is within the threshold or
@@ -298,7 +326,6 @@ fun DashboardScreen(viewModel: AppViewModel) {
         // entry surface all along).
         MissingAccountsDialog(viewModel)
     }
-}
 
 // ---------------------------------------------------------------
 // Missing-accounts dialog (bank-connection-management D8/D14)
@@ -655,23 +682,13 @@ internal fun zeroAccountNoticeBody(): String =
 internal val importStepContinueToDashboardLabel = "Continue to dashboard"
 
 // ---------------------------------------------------------------
-// Greeting + hero total
+// Hero total
 // ---------------------------------------------------------------
-
-@Composable
-private fun Greeting(username: String) {
-    Text(
-        text = "Welcome, $username!",
-        style = MaterialTheme.typography.headlineMedium,
-        modifier = Modifier.screenHeading,
-    )
-    Spacer(modifier = Modifier.height(Dimens.md))
-}
 
 /**
  * Hero total: tabular mono figures. Single currency → one total; mixed
- * currencies → grouped subtotals per currency (EUR first), never a
- * cross-currency total. Accounts without balance data are excluded from
+ * currencies → grouped subtotals per currency in alphabetical ISO-code
+ * order (the app-wide convention), never a cross-currency total. Accounts without balance data are excluded from
  * the numbers (never fake €0.00) — a bank set without any balance data
  * renders a quiet placeholder instead, partitioned on per-bank
  * `last_success_at` (task 8.16, spec: empty presentations): no
@@ -745,10 +762,14 @@ private fun HeroTotal(banks: List<BankData>, syncing: Boolean = false) {
             HeroFreshnessGlyph(heroFreshness(banks, syncInProgress = syncing))
         }
     } else {
-        // Mixed currencies: grouped subtotals, EUR first. The freshness
-        // indicator attaches to the AFFECTED subtotal rows only — never to
-        // fresh subtotals.
-        val ordered = byCurrency.entries.sortedBy { it.key != "EUR" }
+        // Mixed currencies: grouped subtotals, ordered alphabetically by
+        // ISO code — the app-wide convention (review-pass ruling: the
+        // EUR-first rule was a dashboard-local opinion; the Transactions
+        // running balance already sorts alphabetically, and two
+        // conventions for the same figures disagreed). The freshness
+        // indicator attaches to the AFFECTED subtotal rows only — never
+        // to fresh subtotals.
+        val ordered = orderedCurrencySubtotals(byCurrency)
         // Decimal-separator alignment (task 13.7, user finding — Word-
         // style tab alignment): the figures of all subtotal rows share a
         // COMMON RIGHT EDGE at the widest rendered amount, so the decimal
@@ -911,6 +932,18 @@ internal fun formatAmountNumber(amount: String, currency: String): String =
 // Mixed-currency hero subtotal alignment (task 13.7) — pure mirrors
 // of the composition's measured alignment, unit-testable
 // ---------------------------------------------------------------
+
+/**
+ * The mixed-currency figure-stack ordering (review-pass ruling 3.6, the
+ * app-wide convention): alphabetical by ISO currency code. Pure so the
+ * convention is unit-testable — the former EUR-first rule was a
+ * dashboard-local opinion that produced cross-surface disagreement with
+ * the Transactions running balance (the same totals in different
+ * sequences); this pin keeps the single convention from silently
+ * regressing to a privileged currency.
+ */
+internal fun <V> orderedCurrencySubtotals(byCurrency: Map<String, V>): List<Map.Entry<String, V>> =
+    byCurrency.entries.sortedBy { it.key }
 
 /**
  * The aligned figure block's width in tnum-mono character cells (task
@@ -1205,7 +1238,12 @@ private fun ConsentPanelBody(viewModel: AppViewModel, panel: ConsentPanelData, c
     // Two-state brass: the panel title is TEXT → bronze when expiring
     // (the DecisionBox wash/sideline split above carries the ornament).
     val titleColor = if (danger) tint else colors.brassText
-    DecisionBox(tint = tint, borderColor = borderColor) {
+    // Full-width (the review finding 4): the panels were wrap-content and
+    // previously centered by the shell column's CenterHorizontally — the
+    // standardized Start-aligned TopLevelPage column left them flush at the
+    // zone's left edge. fillMaxWidth restores the established look (the
+    // content centers within the full width).
+    DecisionBox(tint = tint, borderColor = borderColor, modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Dimens.sm),
@@ -1287,7 +1325,7 @@ private fun ConsentAccordion(
     var expanded by rememberSaveable { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
 
-    DecisionBox(tint = tint, borderColor = if (anyDanger) tint else colors.brassText) {
+    DecisionBox(tint = tint, borderColor = if (anyDanger) tint else colors.brassText, modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier

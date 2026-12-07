@@ -34,7 +34,7 @@ import it.kapfer.bankteller.ui.components.DecisionBox
 import it.kapfer.bankteller.ui.components.ScreenShell
 import it.kapfer.bankteller.ui.components.WaitingIndicator
 import it.kapfer.bankteller.ui.components.semantics.StatusText
-import it.kapfer.bankteller.ui.components.semantics.screenHeading
+import it.kapfer.bankteller.ui.components.ScreenTitle
 import it.kapfer.bankteller.ui.theme.Dimens
 import it.kapfer.bankteller.ui.theme.LocalBankTellerColors
 
@@ -231,7 +231,13 @@ private fun CompactBrandLockup() {
         BrandLogo(size = 28.dp)
         Text(
             text = "BankTeller",
-            style = MaterialTheme.typography.titleMedium,
+            // The wordmark is ALWAYS Fraunces (§6.4's assets rule, the 3.8
+            // sweep): this popup lockup pairs with the legal letterhead's
+            // 32dp logo→24sp lockup scale (28dp sits in the same family of
+            // small lockups), so it composes the headlineSmall role —
+            // never the Inter titleMedium this site previously used (the
+            // review found it as the branch's last sans-serif wordmark).
+            style = MaterialTheme.typography.headlineSmall,
         )
         Surface(
             shape = MaterialTheme.shapes.small,
@@ -256,11 +262,10 @@ private fun CompactBrandLockup() {
 @Composable
 private fun BankIdentityHeader(bank: Aspssp) {
     Column(verticalArrangement = Arrangement.spacedBy(Dimens.xs)) {
-        Text(
-            text = bank.name,
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.screenHeading,
-        )
+        // Screen-title class (§2.2): the bank identity header is this
+        // surface's screen title — ScreenTitle composes the unified
+        // class treatment and the screenHeading semantics.
+        ScreenTitle(bank.name)
         val subline = listOfNotNull(
             bank.country.uppercase().ifEmpty { null },
             bank.bic?.let { "BIC: $it" },

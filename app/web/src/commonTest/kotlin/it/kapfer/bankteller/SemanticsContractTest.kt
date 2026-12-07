@@ -21,6 +21,7 @@ import androidx.compose.ui.test.SemanticsMatcher.Companion.keyIsDefined
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.text.AnnotatedString
 import it.kapfer.bankteller.ui.components.AppTabBar
+import it.kapfer.bankteller.ui.components.ScreenTitle
 import it.kapfer.bankteller.ui.components.appTabBarEntries
 import it.kapfer.bankteller.ui.components.semantics.StatusText
 import it.kapfer.bankteller.ui.components.semantics.collectionInfo
@@ -146,6 +147,35 @@ class SemanticsContractTest {
         assertEquals(listOf(AnnotatedString("BankTeller")), heading.config.getOrNull(SemanticsText))
         val plain = onNode(textMatcher("Below the fold")).fetchSemanticsNode()
         assertNull(plain.config.getOrNull(Heading))
+    }
+
+    /**
+     * ScreenTitle — the single composer of the screen-title heading class
+     * (unified-screen-headings): one call renders the unified visual
+     * treatment AND the heading semantics, so the surfaces' title nodes
+     * stay heading nodes through the component. The treatment itself is
+     * the class contract (Fraunces headlineMedium SemiBold); what is
+     * asserted here is the STRUCTURE the component must never lose:
+     * the heading declaration on the title's own text node.
+     */
+    @Test
+    fun screenTitle_composesHeadingSemantics() = runComposeUiTest {
+        setContent {
+            Column {
+                ScreenTitle(title = "Transactions")
+                Text(text = "Not a title")
+            }
+        }
+        val heading = onNode(keyIsDefined(Heading))
+            .assertExists("ScreenTitle must set SemanticsProperties.Heading")
+            .fetchSemanticsNode()
+        assertEquals(
+            listOf(AnnotatedString("Transactions")),
+            heading.config.getOrNull(SemanticsText),
+            "the heading node is ScreenTitle's own text node",
+        )
+        val plain = onNode(textMatcher("Not a title")).fetchSemanticsNode()
+        assertNull(plain.config.getOrNull(Heading), "body text never gains heading semantics")
     }
 
     // ------------------------------------------------------------------

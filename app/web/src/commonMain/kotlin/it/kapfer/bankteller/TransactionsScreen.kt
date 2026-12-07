@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -110,7 +111,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -134,7 +135,7 @@ import it.kapfer.bankteller.ui.components.dashboardTab
 import it.kapfer.bankteller.ui.components.diagnosticTooltipOpenState
 import it.kapfer.bankteller.ui.components.semantics.StatusText
 import it.kapfer.bankteller.ui.components.semantics.collectionInfo
-import it.kapfer.bankteller.ui.components.semantics.screenHeading
+import it.kapfer.bankteller.ui.components.TopLevelPage
 import it.kapfer.bankteller.ui.components.semantics.semanticIconAction
 import it.kapfer.bankteller.ui.components.settingsTab
 import it.kapfer.bankteller.ui.components.transactionsTab
@@ -475,50 +476,44 @@ fun TransactionsScreen(viewModel: AppViewModel) {
             val isCompact = maxWidth < 480.dp
 
             Box(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = Dimens.screenPadding),
+                // Standardized page structure (review-pass ruling): the
+                // title block and content compose through TopLevelPage —
+                // the shared top inset + md title-to-content contract,
+                // identical to the dashboard's (the former hand-composed
+                // padding stack and double horizontal padding retire).
+                TopLevelPage(
+                    title = "Transactions",
+                    modifier = Modifier.fillMaxSize(),
                 ) {
-                    Spacer(modifier = Modifier.height(Dimens.md))
-
-                    // Header block: screenHeading + metadata line
-                    Column {
-                        Text(
-                            text = "Transactions",
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.screenHeading,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        if (showUpdating) {
-                            // Dashboard metadata-strip convention (§6.1.2): the
-                            // quiet brass inline indicator beside the status line —
-                            // never a spinner over the rows.
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Dimens.sm),
-                            ) {
-                                WaitingIndicator.Inline()
-                                StatusText(
-                                    text = updatingText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        } else {
-                            val count = viewModel.transactionsTotalCount
-                            val countSuffix = if (count == 1L) "transaction" else "transactions"
+                    // Header block metadata line beneath the standardized title.
+                    if (showUpdating) {
+                        // Dashboard metadata-strip convention (§6.1.2): the
+                        // quiet brass inline indicator beside the status line —
+                        // never a spinner over the rows.
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Dimens.sm),
+                        ) {
+                            WaitingIndicator.Inline()
                             StatusText(
-                                text = "$count $countSuffix",
+                                text = updatingText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    } else {
+                        val count = viewModel.transactionsTotalCount
+                        val countSuffix = if (count == 1L) "transaction" else "transactions"
+                        StatusText(
+                            text = "$count $countSuffix",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
 
+                    // The status line's breathing room to the pinned filter
+                    // deck beneath (the pre-standardization rhythm: md —
+                    // without it the status text bleeds into the deck).
                     Spacer(modifier = Modifier.height(Dimens.md))
 
                     if (noAccountsConnected) {
@@ -1025,7 +1020,13 @@ private fun EndOfStreamStamp(totalCount: Long) {
     ) {
         Text(
             text = TransactionsLogic.formatEndOfStreamStamp(totalCount),
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            // Bundled JetBrains Mono (the §2.2 guardrail bans platform-generic
+            // font constants — wasm's Monospace resolves to SansSerif; a count,
+            // mono per §6.1.13, tnum harmless here).
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = jetBrainsMonoFamily(),
+                fontFeatureSettings = "tnum",
+            ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -1449,10 +1450,22 @@ private fun PinnedFilterDeck(
                         // Keep M3's localized title copy, restyle it with the
                         // app's dialog-title role (the AlertDialog precedent)
                         // instead of the component's default label look.
+                        // Paddings are M3's OWN DatePickerTitlePadding
+                        // (start 24, top 16, end 12) — the custom composable
+                        // replaces the default title content, so it carries
+                        // the component's own header metrics (the review
+                        // findings: the hand-picked start=64 wasted 40dp on
+                        // a leading icon that does not exist, and the
+                        // missing top inset sat the title flush at the
+                        // dialog's top edge).
                         ProvideTextStyle(MaterialTheme.typography.headlineSmall) {
                             DateRangePickerDefaults.DateRangePickerTitle(
                                 displayMode = rangeState.displayMode,
-                                modifier = Modifier.padding(start = 64.dp, end = 12.dp),
+                                modifier = Modifier.padding(
+                                    start = 24.dp,
+                                    top = 16.dp,
+                                    end = 12.dp,
+                                ),
                                 contentColor = MaterialTheme.colorScheme.onSurface,
                             )
                         }
@@ -1478,7 +1491,13 @@ private fun PinnedFilterDeck(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 64.dp, end = 12.dp, bottom = 12.dp)
+                                // M3's OWN DatePickerHeadlinePadding (start
+                                // 24, top 0, end 12, bottom 12) — start 24
+                                // (not the former hand-picked 64) leaves the
+                                // label the width it needs for two-digit date
+                                // ranges ("10. Dez. 2026 – 31. Dez. 2026")
+                                // beside the mode toggle without ellipsizing.
+                                .padding(start = 24.dp, end = 12.dp, bottom = 12.dp)
                                 .semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     },
@@ -1925,6 +1944,15 @@ fun TimelineSectionHeader(
  * (`labelSmall` mono), never combined across currencies. Pure-local views
  * render every figure in `onSurfaceVariant` (the archived-record convention);
  * a mixed working set carries the info glyph with its persistent tooltip.
+ *
+ * Figure/code split (the dashboard hero's decimal-alignment convention,
+ * task 13.7): the figures and the ISO codes render as SEPARATE elements —
+ * the figure column right-aligned inside a measured IntrinsicSize.Min
+ * block (its width IS the widest figure), so every row's decimal
+ * separator lands in the same column and magnitudes compare at a glance
+ * (the ISK row's zero-fraction figure no longer pushes the others out of
+ * line — codes are labels, never width-shifting the figure alignment);
+ * the codes trail as a second column beside their rows.
  */
 @Composable
 private fun RunningBalanceFigures(result: TransactionsLogic.RunningBalanceResult) {
@@ -1937,23 +1965,46 @@ private fun RunningBalanceFigures(result: TransactionsLogic.RunningBalanceResult
     } else {
         colorScheme.onSurface
     }
+    val ordered = result.balances.entries.sortedBy { it.key }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Dimens.sm),
     ) {
-        Column(horizontalAlignment = Alignment.End) {
-            result.balances.entries
-                .sortedBy { it.key }
-                .forEach { (currency, amount) ->
+        Row(verticalAlignment = Alignment.Top) {
+            Column(
+                modifier = Modifier.width(IntrinsicSize.Min),
+                horizontalAlignment = Alignment.End,
+            ) {
+                ordered.forEach { (currency, amount) ->
                     Text(
-                        text = TransactionsLogic.formatRunningBalanceLine(amount, currency, localeTag),
+                        text = formatAmountNumberForLocale(amount.toString(), currency, localeTag),
+                        // Bundled JetBrains Mono + tnum (the §2.2 guardrail bans
+                        // platform-generic font constants — wasm's Monospace
+                        // resolves to SansSerif; tabular figures keep the shared
+                        // right edge and decimal column).
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = jetBrainsMonoFamily(),
+                            fontFeatureSettings = "tnum",
                         ),
                         color = figureColor,
                         maxLines = 1,
                     )
                 }
+            }
+            Column {
+                ordered.forEach { (currency, _) ->
+                    Text(
+                        text = currency,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = jetBrainsMonoFamily(),
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = figureColor,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = Dimens.xs),
+                    )
+                }
+            }
         }
         if (TransactionsLogic.shouldShowMixedSetGlyph(result)) {
             MixedSetInfoGlyph(localCopyBalances = result.localCopyBalances)
@@ -2333,8 +2384,13 @@ fun TransactionRow(item: TransactionItem) {
             ) {
                 Text(
                     text = amountText,
+                    // Bundled JetBrains Mono + tnum (§2.2, §6.1.10 — the §2.2
+                    // guardrail bans platform-generic font constants: wasm's
+                    // Monospace resolves to SansSerif, not mono at all; tabular
+                    // figures align the amount column down the stream).
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = jetBrainsMonoFamily(),
+                        fontFeatureSettings = "tnum",
                         fontStyle = if (isPending) FontStyle.Italic else FontStyle.Normal,
                     ),
                     color = amountColor,
@@ -2517,6 +2573,21 @@ private fun TransactionDetailDrawer(item: TransactionItem) {
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Column(modifier = Modifier.padding(Dimens.md)) {
+            // Amount row (review-pass ruling, task 3.7): the drawer's primary
+            // financial figure, rendered — previously the amount existed only
+            // in the copy-export string. JetBrains Mono + tnum per §2.2's
+            // financial-figures rule (the same mono ledger font as the
+            // dashboard hero and the row amounts).
+            DetailMetaRow(
+                label = "Amount",
+                value = TransactionsLogic.formatAmountText(item.amount, item.currency, isCredit, localeTag),
+                valueStyle = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = jetBrainsMonoFamily(),
+                    fontFeatureSettings = "tnum",
+                ),
+            )
+            Spacer(modifier = Modifier.height(Dimens.sm))
+
             // Remittance lines if present
             if (item.remittanceInformation.isNotEmpty()) {
                 Text(
@@ -2609,7 +2680,7 @@ private fun TransactionDetailDrawer(item: TransactionItem) {
 }
 
 @Composable
-private fun DetailMetaRow(label: String, value: String) {
+private fun DetailMetaRow(label: String, value: String, valueStyle: TextStyle? = null) {
     Column(modifier = Modifier.padding(vertical = 2.dp)) {
         Text(
             text = label,
@@ -2618,7 +2689,9 @@ private fun DetailMetaRow(label: String, value: String) {
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall,
+            // Default: the drawer's body style. The Amount row passes the
+            // mono-ledger override (§2.2 financial figures, task 3.7).
+            style = valueStyle ?: MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface,
         )
     }

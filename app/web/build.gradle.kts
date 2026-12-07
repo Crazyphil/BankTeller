@@ -173,6 +173,16 @@ tasks.named("jvmTest", Test::class) {
         // hermeticity bar. The 9.14 divider defect shipped past a browser-only
         // run; pin it where `:app:web:jvmTest` actually executes it.
         includeTestsMatching("it.kapfer.bankteller.TimelineCompositionTest")
+        // The heading-class regression pins (unified-screen-headings review
+        // pass): the session's found-and-fixed defects — the screen-title
+        // SemiBold ruling (once silently unenforced at the raster), the
+        // alphabetical currency-stack convention (the retired EUR-first rule
+        // produced cross-surface disagreement), and the chrome wordmark's
+        // D12 logotype composition (18sp Medium, -0.01em, always Fraunces —
+        // the former Inter wordmark shipped precisely because no pin
+        // existed). Pure style/constant/arithmetic contracts, zero browser
+        // or ViewModel dependencies — the same hermeticity bar.
+        includeTestsMatching("it.kapfer.bankteller.HeadingRegressionsTest")
     }
 }
 

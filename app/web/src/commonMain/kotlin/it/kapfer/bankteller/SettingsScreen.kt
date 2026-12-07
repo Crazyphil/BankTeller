@@ -84,6 +84,7 @@ import it.kapfer.bankteller.ui.components.semantics.StatusText
 import it.kapfer.bankteller.ui.components.semantics.backAffordanceSemantics
 import it.kapfer.bankteller.ui.components.semantics.collectionInfo
 import it.kapfer.bankteller.ui.components.semantics.navRowSemantics
+import it.kapfer.bankteller.ui.components.ScreenTitle
 import it.kapfer.bankteller.ui.components.semantics.screenHeading
 import it.kapfer.bankteller.ui.components.semantics.semanticIconAction
 import it.kapfer.bankteller.ui.components.appTabBarEntries
@@ -437,11 +438,15 @@ private fun SettingsSectionList(
                     .fillMaxSize()
                     .verticalScroll(panelScrollState),
             ) {
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.screenHeading,
-                )
+                // Standardized page structure (review-pass ruling): the
+                // compact drill's title block composes through
+                // TopLevelPage — the same shared top inset + md
+                // title-to-content contract as the dashboard and
+                // Transactions. The section rows below stay section
+                // headers (Inter titleLarge in their header-row
+                // pattern) — a distinct class, deliberate hierarchy.
+                Spacer(modifier = Modifier.height(Dimens.md))
+                ScreenTitle("Settings")
                 Spacer(modifier = Modifier.height(Dimens.md))
                 settingsSections.forEach { section ->
                     val interactionSource = remember { MutableInteractionSource() }

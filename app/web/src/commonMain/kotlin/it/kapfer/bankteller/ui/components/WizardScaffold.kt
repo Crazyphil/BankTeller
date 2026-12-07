@@ -22,7 +22,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import it.kapfer.bankteller.ui.components.semantics.screenHeading
 import it.kapfer.bankteller.ui.theme.Dimens
 import it.kapfer.bankteller.ui.theme.LocalBankTellerColors
 
@@ -126,11 +125,13 @@ fun WizardScaffold(
                     progress()
                 }
             }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.screenHeading,
-            )
+            // Screen-title class (§2.2 heading classes): the step title
+            // renders through the shared ScreenTitle — the unified
+            // class treatment (Fraunces headlineMedium SemiBold, left,
+            // onBackground); the former headlineMedium-primary treatment
+            // is retired (D4 — primary stays with chrome: the progress
+            // indicator, buttons).
+            ScreenTitle(title)
             oneLiner?.let { oneLinerText ->
                 Text(
                     text = oneLinerText,

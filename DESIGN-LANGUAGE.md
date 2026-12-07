@@ -80,17 +80,26 @@ Three font families, each with a distinct role. All served as **variable fonts i
 
 | Family | Role | M3 Typography Mapping | Weights |
 |---|---|---|---|
-| **Fraunces Variable** | Display, headlines, ceremony titles, eyebrows | `displayLarge`–`displaySmall`, `headlineLarge`–`headlineSmall` | 400, 600, 700 |
+| **Fraunces Variable** | Display, headlines, eyebrows | `displayLarge`–`displaySmall`, `headlineLarge`–`headlineSmall` | 400, 500, 600, 700 |
 | **Inter Variable** | Body text, UI labels, buttons, form text | `bodyLarge`–`bodySmall`, `labelLarge`–`labelSmall`, `titleLarge`–`titleSmall` | 400, 500, 600 |
-| **JetBrains Mono** | Financial figures, amounts, IBAN/BIC, code accents | *(custom — applied via `fontFamily` override)* | 400, 500, 600 |
+| **JetBrains Mono** | Financial figures, amounts, IBAN/BIC, code accents | *(custom — applied via `fontFamily` override)* | 400, 500, 700 |
 
 **Already bundled**: JetBrains Mono (RobotoMono.ttf + Italic, 373K total). Can be re-encoded to WOFF2 to save ~60K.
 
 **New fonts to bundle**: Fraunces Variable (~150-250K WOFF2 subset), Inter Variable (~100-150K WOFF2 subset). Total new download weight ~250-400K — comparable to the existing mono payload.
 
-**Font loading**: Use `preloadFont()` (experimental, CMP 1.8.0+) to avoid FOUT on initial render. Add `<link rel="preload">` tags in `index.html` for critical fonts.
+**Font loading**: Use `preloadFont()` (experimental, CMP 1.8.0+) to avoid FOUT on initial render. Add `<link rel="preload">` tags in `index.html` for critical fonts. **Variable-font default-instance rule** (review-pass ruling): variable-font default instances RENDER when weight coordinates are not applied (the wasm text stack falls back to the axis default on un-coordinated paths), so bundled variable fonts MUST carry sane defaults. Fraunces's upstream default is Black (900) — a display cut whose B loses its middle bar at small sizes (0.27px at 16sp); the bundled `Fraunces-Variable.woff2` is re-defaulted to wght 500 (the Medium wordmark's composed weight — the un-coordinated fallback and the ruling agree; the axis is kept: min 100, default 500, max 900). **Explicit variation coordinates** (the load-bearing fix): the wasm stack does not apply composed weight styles to variable axes on its own — `Fonts.kt` registers every family entry with an explicit `wght` variation setting via Compose's `Font(..., variationSettings)`, so each style's TRUE weight reaches the raster and the default only serves genuinely un-coordinated paths. **Optical-size instancing** (the second forensics finding): the stack renders the opsz axis MAXIMUM on un-coordinated paths — Fraunces's upstream opsz max is 144 (the display optical cut), whose B middle bar is a sub-pixel wedge at 16sp in ANY weight; the bundled file's opsz axis is instanced OUT at 14 (a mid-text optical size — text cuts construct the B with a proper middle bar at every size; the file carries no opsz axis at all).
 
-**Financial figures**: Always mono, tabular figures (`fontFeatureSettings = "tnum"`), right-aligned in lists. Monetary numbers render in the user's locale format with the ISO currency code suffix (`1.234,56 EUR` for a German-locale user, `1,234.56 EUR` for English-UK) — locale currency symbols remain rejected. Internal values stay raw; only display formatting localizes (§1's regional-data guardrail).
+**Financial figures**: Always mono, tabular figures (`fontFeatureSettings = "tnum"`), right-aligned in lists. Monetary numbers render in the user's locale format with the ISO currency code suffix (`1.234,56 EUR` for a German-locale user, `1,234.56 EUR` for English-UK) — locale currency symbols remain rejected. Internal values stay raw; only display formatting localizes (§1's regional-data guardrail). **Font-family guardrail**: the platform-generic font constants (`FontFamily.Monospace`, `FontFamily.SansSerif`, `FontFamily.Serif`) are BANNED in this codebase — they resolve inconsistently across platforms (wasm's `Monospace` resolution to SansSerif is the observed proof: the figure renders in the default sans font, not mono at all). All font references go through the bundled families in `Fonts.kt` (`jetBrainsMonoFamily()`, `interFamily()`, `frauncesFamily()`), which resolve identically on every target.
+
+#### Heading classes
+
+The typography scale defines families and roles; it does not determine a heading's treatment. Which class a heading belongs to does. The app defines **exactly two heading classes** — there is no third class, and a heading never mixes classes (a section header never takes Fraunces; a screen title never takes Inter):
+
+1. **Screen title** — the primary title of a screen or autonomous surface (dashboard title, Transactions, Settings screen title, wizard step titles, the sandbox credentials screen's bank identity header): Fraunces via `headlineMedium` (28sp), `FontWeight.SemiBold`, **left-aligned**, `onBackground` — the leading element of the surface's content flow, followed by the surface's established spacing to the next block. No screen title is centered. Every class-member screen title renders through the shared `ScreenTitle` component (`ui/components/ScreenTitle.kt`) — the class treatment and the `screenHeading` semantics from one call, with no styling parameters (the class is the contract; a title needing different styling is a class change, not a parameter). (Weight per the review-pass ruling: Bold read too heavy — the letters lost legibility; SemiBold is one step down the Fraunces weight axis, keeping the title's dominance while restoring letter clarity.) The title block's page position is standardized across top-level surfaces: one shared top inset (`Dimens.md`) before the title, `Dimens.md` title-to-content spacing, the shell's `screenPadding` horizontal — pinned by the shared `TopLevelPage` scaffold, so no surface hand-composes a divergent inset and the title never shifts on tab switch.
+2. **Section header** — the header row of a section inside a surface (Settings' "Bank connections" with its action strip, future sections): Inter via `titleLarge` (22sp, Normal weight) in its established header-row pattern (title + trailing actions in one row). A distinct class by design — the hierarchy between a screen and its sections — not drift.
+
+**Explicit non-members of the screen-title class** (user rulings): the login/callback "BankTeller" heading is the **brand wordmark** (§6.4's lockup — brand chrome, not a screen title; it keeps its centered lockup and is not governed by the heading-classes system), and the legal pages' document titles keep their Fraunces `headlineLarge` letterhead treatment (§6.5) as the class's one documented size exception (public letterhead surfaces; their direct composition is unchanged). Typographic role alone never determines a heading's treatment — class membership does.
 
 ### 2.3 Spacing
 
@@ -123,7 +132,7 @@ Avatars and logos use `RoundedCornerShape(8 dp)` as the sole exception — they 
 |---|---|---|
 | `contentMaxWidth` | 720 dp | Reading-width container — all content centers within this |
 | `formMaxWidth` | 400 dp | Login and single-purpose forms within the container |
-| `readingMaxWidth` | 640 dp | Legal/letterhead pages (privacy, terms) — wider than forms, narrower than content |
+| `readingMaxWidth` | 600 dp | Legal/letterhead pages (privacy, terms) — wider than forms, narrower than content; the 60dp inset per side within the 720dp grid reads as a deliberate letterhead sheet (body text lands at the 62–68 characters-per-line reading sweet spot) |
 | `screenPadding` | 16 dp | Default screen edge padding (replaces current hardcoded 16.dp) |
 | `screenPaddingCompact` | 12 dp | Tablet breakpoint |
 | `screenPaddingMobile` | 8 dp | Mobile breakpoint |
@@ -222,7 +231,10 @@ One scaffold for all multi-step flows (onboarding, bank linking, rule creation).
 ```
 ┌─────────────────────────────────────┐
 │ Eyebrow (displaySmall, brass, caps) │  ← "ADD A BANK · STEP 2 OF 3"
-│ Title (headlineMedium, primary)     │  ← "Connect your bank"
+│ Title (via ScreenTitle — the          │  ← "Connect your bank"
+│   screen-title class: Fraunces        │
+│   headlineMedium SemiBold, left,      │
+│   onBackground; §2.2)                 │
 │ One-liner (bodyMedium, 70% opacity) │  ← "Select your bank from the list"
 ├─────────────────────────────────────┤
 │                                     │
@@ -583,17 +595,21 @@ The app mark is the **Sovereign Ledger**: an open ledger book — brass double-r
 | Surface | Lockup | Size |
 |---|---|---|
 | Login | Icon + wordmark (Fraunces `headlineMedium`), centered, above the form | 48 dp |
-| BrandedTopBar (dashboard, onboarding) | Icon + wordmark (`titleMedium`), left-aligned | 24 dp |
+| BrandedTopBar (dashboard, onboarding) | Icon + wordmark (Fraunces, 18sp Medium, −0.01em tracking), left-aligned | 24 dp |
 | Legal pages (privacy, terms) | Letterhead: icon + wordmark + brass double-rule hairline, top of reading column | 32 dp |
 | Callback | Same lockup as login, above the status card — shown in BOTH success and error states | 48 dp |
 
+**Lockup-size ramp** (D12): 48dp logo→28sp, 32dp→24sp, 24dp→18sp — the two smaller lockups share the identical 4:3 logo-to-text ratio (1.33). The top-bar wordmark's 18sp is the physical-evidence ruling: Fraunces's B middle bar is a sub-pixel stroke at 16sp in every weight (weight sweeps saturate), while at 18sp it crosses the rasterization threshold and renders solid. Weight: Medium — the follow-up user finding (SemiBold read bolder than every other wordmark; the login/legal lockups compose Normal); at 18sp the bar stays solid at Medium (verified by rendering — two solid rows, stronger than the 24sp Normal letterhead's own bar), so the size ruling buys the weight reduction.
+
 Branding is deliberately absent inside wizard step content — the wizard shell (§5) is its own identity; chrome-level branding lives in the top bar.
+
+**Scoping note (heading classes, §2.2)**: the wordmark is brand chrome, not a screen title — the login and callback "BankTeller" lockups keep their centered treatment and `screenHeading` semantics, and the heading-classes system does not govern them (an explicit non-member of the screen-title class).
 
 ### 6.5 Public Pages — the Sovereign Letterhead
 
 Unauthenticated screens (`/privacy`, `/terms`, `/enable-banking-callback`) form a coherent public family together with login: top-bar-less, centered, carrying the full brand lockup. They never get the `BrandedTopBar` — that would blur the line between the public face and the authenticated shell.
 
-- **Legal pages**: `ScreenShell(maxWidth = readingMaxWidth, scrollable = true)`. Letterhead (§6.4) on top, then Fraunces `headlineLarge` title, "Last updated" date in JetBrains Mono (`bodySmall`, 70% opacity), section headers Inter `titleMedium` with a 2dp `primary` left tick, body Inter `bodyLarge` at ~1.6 line-height, compact legal footer in JetBrains Mono `labelSmall`.
+- **Legal pages**: `ScreenShell(maxWidth = readingMaxWidth, scrollable = true)` — the 600dp letterhead sheet: the decisive 60dp inset per side within the shared 720dp grid reads as a deliberate document rather than drift, and Inter `bodyLarge` body text lands at the 62–68 characters-per-line reading sweet spot. Letterhead (§6.4) on top, then Fraunces `headlineLarge` title, "Last updated" date in JetBrains Mono (`bodySmall`, 70% opacity), section headers Inter `titleMedium` with a 2dp `primary` left tick, body Inter `bodyLarge` at ~1.6 line-height, compact legal footer in JetBrains Mono `labelSmall`. (Parked upgrade path for future complex clause structures: a 720dp outer container with a sticky 180dp section rail and a 520dp reading column.) **Scoping note (heading classes, §2.2)**: the legal document title's `headlineLarge` letterhead treatment is the ONE documented size exception of the screen-title class — public letterhead surfaces; its direct composition and `screenHeading` semantics are unchanged (it does not render through `ScreenTitle`).
 - **Callback**: brand lockup (login-style, 48dp) above a **status card** — `OutlinedCard`, hairline `outlineVariant`, brass double-rule across its top edge. Success = emerald status badge + `onSurface` headline + identifiers in Mono `bodySmall` + brass spinner during redirect; Error = danger badge + `danger` text + error detail in a Mono code block, no countdown.
 
 ---
@@ -737,7 +753,7 @@ A single quiet `IconButton` cycles System → Light → Dark → System and pers
 | Family | Placement |
 |---|---|
 | Authenticated shell (dashboard, onboarding) | First item in the `BrandedTopBar` actions slot, before logout |
-| Public family (login, callback, privacy, terms) | Viewport-fixed top-right corner, `screenPadding` inset, overlays scrollable content — stays reachable even on arbitrarily long documents |
+| Public family (login, callback, privacy, terms) | Viewport-fixed top-right, anchored to the centered 720dp content column's right edge on desktop (matching the app toggle's column edge — never the raw viewport corner); on <720dp viewports the `screenPadding` inset governs; overlays scrollable content — stays reachable even on arbitrarily long documents |
 
 ### Implementation
 
