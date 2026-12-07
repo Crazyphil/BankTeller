@@ -94,3 +94,82 @@ The system SHALL provide a `WizardScaffold` composable in `ui/components/WizardS
 
 - **WHEN** `WizardScaffold` is composed with `forwardContent` containing a primary `Button`
 - **THEN** the forward action is right-aligned in the footer and visually prominent
+
+### Requirement: BrandedTopBar component
+
+The system SHALL provide a `BrandedTopBar` composable in `ui/components/BrandedTopBar.kt` that renders a lightweight app chrome bar: logo icon (24dp, theme-aware variant via `painterResource`) + "BankTeller" wordmark on the left, and an optional `actions: @Composable RowScope.() -> Unit` slot on the right. **The wordmark renders in Fraunces at the `titleMedium` scale (16sp; composed as `titleMedium` with the Fraunces family, the ramp's size step — the weight follows the style copy, Medium; user ruling, review pass: the wordmark is ALWAYS Fraunces per §6.4's assets rule, and the top bar's former Inter `titleMedium` annotation was the one contradicting row — the code followed the defective row; the lockup-size ramp reads as one brand across scales: 48dp logo→28sp, 32dp→24sp, 24dp→16sp).** The bar SHALL have a transparent background, no elevation, and no shadow. It SHALL NOT use M3 `TopAppBar` or `Scaffold` — it is a simple `Row` with `SpaceBetween` arrangement. It SHALL be rendered via `ScreenShell`'s `topBar` parameter.
+
+#### Scenario: BrandedTopBar shows logo and wordmark
+
+- **WHEN** `BrandedTopBar` is composed
+- **THEN** the logo icon (24dp, theme-appropriate variant) and "BankTeller" wordmark in Fraunces at the `titleMedium` scale (16sp) are displayed left-aligned
+
+#### Scenario: BrandedTopBar shows actions slot
+
+- **WHEN** `BrandedTopBar(actions = { TextButton(onClick = { logout() }) { Text("Logout") } })` is composed
+- **THEN** the logout button is displayed right-aligned in the actions slot
+
+#### Scenario: BrandedTopBar uses theme-aware logo variant
+
+- **WHEN** the app is in light mode
+- **THEN** `logo_light.svg` is displayed in the top bar
+- **WHEN** the app is in dark mode
+- **THEN** `logo_dark.svg` is displayed in the top bar
+
+#### Scenario: BrandedTopBar has no elevation or background
+
+- **WHEN** `BrandedTopBar` is composed
+- **THEN** the background is transparent and no shadow or elevation is applied
+
+### Requirement: Theme toggle UI
+
+The system SHALL provide a `ThemeToggle` composable in `ui/components/ThemeToggle.kt` that lets the user change the theme mode from anywhere in the app, including before login. It SHALL render as a quiet `IconButton` showing the icon of the CURRENT mode: `Icons.Filled.Contrast` for System, `Icons.Filled.LightMode` for Light, `Icons.Filled.DarkMode` for Dark. Clicking SHALL cycle System → Light → Dark → System and persist the new mode to `localStorage` immediately. On screens with a `BrandedTopBar` (dashboard, onboarding), the toggle SHALL be the first item in the top bar's `actions` slot, before logout. On screens without a top bar (login, callback, legal pages), the toggle SHALL be a viewport-fixed quiet `IconButton` **anchored to the right edge of the centered `contentMaxWidth` (720dp) column on viewports wider than 720dp (matching the app's `BrandedTopBar` toggle alignment — user ruling, review pass: the raw viewport-corner anchor floated far right of anything the app shows, inconsistent within the toggle's own treatment across the public/app boundary; on viewports ≤720dp the column fills the width and the anchor is the screenPadding-inset viewport edge, unchanged from the former behavior)**, padded by `Dimens.screenPadding`, inside safe-area insets, overlaying scrollable content so it never scrolls out of reach — no caption; the current-mode icon plus a tooltip SHALL carry the meaning. The icons SHALL come from `compose.materialIconsExtended` (Material Symbols as `ImageVector` objects), tinted `onSurfaceVariant` — no custom SVG assets for theme icons. The toggle SHALL declare `contentDescription = "Theme mode: <Mode>"` naming the CURRENT mode (the 2026-11 spike verified this declaration mirrors to `role="button"` + `aria-label` verbatim through the Compose web bridge — the one icon-only control that already names itself; the semantics-conformance change extends this pattern to every icon action via the `semantic-ui-primitives` capability).
+
+#### Scenario: Toggle is reachable before login
+
+- **WHEN** the login screen renders
+- **THEN** the theme toggle is visible as a fixed icon button at the top-right (the content column's right edge on desktop) and clickable without any authentication
+
+#### Scenario: Toggle stays visible while scrolling long content
+
+- **WHEN** a user scrolls a long legal page (privacy or terms)
+- **THEN** the theme toggle remains visible at its anchored position and does not scroll with the content
+
+#### Scenario: Clicking toggle advances and persists mode
+
+- **WHEN** the current mode is System and the user clicks the toggle
+- **THEN** the mode changes to Light, `localStorage["bankteller-theme"]` becomes `"light"`, and the UI re-renders in the light scheme immediately
+
+#### Scenario: Toggle icon shows current mode
+
+- **WHEN** the current mode is Dark
+- **THEN** the toggle shows the DarkMode (moon) icon; WHEN the mode is System it shows the Contrast (half-filled circle) icon; WHEN the mode is Light it shows the LightMode (sun) icon
+
+#### Scenario: Toggle in top bar precedes logout
+
+- **WHEN** the dashboard or an onboarding screen renders
+- **THEN** the `BrandedTopBar` actions slot contains the theme toggle first, with the logout action after it
+
+#### Scenario: materialIconsExtended dependency is declared
+
+- **WHEN** the web module's `build.gradle.kts` is inspected
+- **THEN** it declares `implementation(compose.materialIconsExtended)`
+
+#### Scenario: Toggle exposes its accessible name through the bridge
+
+- **WHEN** the running app's DOM a11y overlay is inspected
+- **THEN** the theme toggle's node carries `role="button"` and `aria-label="Theme mode: <Current mode>"` — the spike-verified projection, testable at the semantic level via `contentDescription`
+
+### Requirement: Spacing and layout dimension tokens
+
+The system SHALL define a `Dimens` object in `ui/theme/Dimens.kt` with a 6-step spacing ladder: `xs=4.dp`, `sm=8.dp`, `md=16.dp`, `lg=24.dp`, `xl=32.dp`, `xxl=48.dp`. Layout tokens SHALL include `contentMaxWidth=720.dp`, `formMaxWidth=400.dp`, **`readingMaxWidth=600.dp` (letterhead legal pages — the decisive 60dp letterhead-sheet inset within the 720dp grid and the 62–68 characters-per-line reading sweet spot for Inter bodyLarge prose; user ruling, review pass: the former 640dp middle value's 80dp delta read as drift when switching between the app and the legal pages)**, `screenPadding=16.dp`, `screenPaddingCompact=12.dp`, `screenPaddingMobile=8.dp`.
+
+#### Scenario: Spacing ladder values
+
+- **WHEN** `Dimens` is referenced
+- **THEN** `Dimens.xs` is `4.dp`, `Dimens.sm` is `8.dp`, `Dimens.md` is `16.dp`, `Dimens.lg` is `24.dp`, `Dimens.xl` is `32.dp`, `Dimens.xxl` is `48.dp`
+
+#### Scenario: Layout token values
+
+- **WHEN** `Dimens` is referenced
+- **THEN** `Dimens.contentMaxWidth` is `720.dp`, `Dimens.formMaxWidth` is `400.dp`, `Dimens.readingMaxWidth` is `600.dp`, `Dimens.screenPadding` is `16.dp`, `Dimens.screenPaddingCompact` is `12.dp`, `Dimens.screenPaddingMobile` is `8.dp`
