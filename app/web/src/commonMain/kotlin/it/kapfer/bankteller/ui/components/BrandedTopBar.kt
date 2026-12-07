@@ -10,6 +10,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import it.kapfer.bankteller.frauncesFamily
 import it.kapfer.bankteller.ui.theme.Dimens
 
@@ -19,12 +21,17 @@ import it.kapfer.bankteller.ui.theme.Dimens
  * wordmark on the left and an optional [actions] slot on the right. Transparent
  * background, no elevation, no shadow.
  *
- * The wordmark renders in Fraunces at the titleMedium scale (16sp, Medium via
- * the titleMedium style copy — review-pass ruling D9: §6.4's assets rule pins
- * the wordmark as ALWAYS Fraunces, and the former Inter titleMedium composition
- * was the one sans-serif occurrence; the lockup-size hierarchy reads as one
- * ramp — 48dp logo→28sp, 32dp→24sp, 24dp→16sp — one brand, one typeface,
- * three scales).
+ * The wordmark renders in Fraunces at 18sp, SemiBold, with -0.01em letterspacing
+ * (designer-ruled, user-ratified — design D12, superseding the earlier 16sp
+ * titleMedium-scale clause on physical evidence): Fraunces's B middle bar is a
+ * sub-pixel stroke at 16sp in EVERY weight (the FreeType weight sweeps saturate —
+ * a weight change cannot fix a 1px stroke), while at 18sp the bar crosses the
+ * rasterization threshold and renders solid. The 18sp step also restores the
+ * lockup ramp's proportional logic — 48dp logo→28sp, 32dp→24sp, 24dp→18sp: the
+ * two smaller lockups share the identical 4:3 logo-to-text ratio (the former
+ * 16sp step was the ramp's outlier at 1.5). The wordmark is ALWAYS Fraunces per
+ * §6.4's assets rule; the utility controls (theme toggle, logout) keep their
+ * smaller scales — the wordmark is the shell's dedicated logotype anchor.
  */
 @Composable
 fun BrandedTopBar(
@@ -43,17 +50,16 @@ fun BrandedTopBar(
             BrandLogo(size = Dimens.lg)
             Text(
                 text = "BankTeller",
-                // The wordmark is ALWAYS Fraunces (§6.4's assets rule) at the
-                // titleMedium scale. Weight: SemiBold (user ruling on the B-bar
-                // finding — at Medium, Fraunces designs the capital B's middle
-                // bar thinner than the lowercase crossbars: measured 1px vs 2px
-                // at 64px, sub-pixel at 16sp, reading as faint/absent. At
-                // SemiBold the bar matches the crossbar thickness and renders
-                // solid; the weight also matches the screen-title class,
-                // unifying the brand serif.
+                // D12 (18sp ruling): the logotype composition — Fraunces
+                // SemiBold at 18sp with -0.01em tracking. The size is the
+                // decisive lever for the B's middle bar (sub-pixel at 16sp in
+                // every weight; solid at 18sp) and restores the ramp's 4:3
+                // logo-to-text ratio.
                 style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = frauncesFamily(),
+                    letterSpacing = (-0.01).em,
                 ),
             )
         }
