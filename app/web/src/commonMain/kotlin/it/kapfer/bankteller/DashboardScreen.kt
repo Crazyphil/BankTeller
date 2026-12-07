@@ -769,7 +769,7 @@ private fun HeroTotal(banks: List<BankData>, syncing: Boolean = false) {
         // conventions for the same figures disagreed). The freshness
         // indicator attaches to the AFFECTED subtotal rows only — never
         // to fresh subtotals.
-        val ordered = byCurrency.entries.sortedBy { it.key }
+        val ordered = orderedCurrencySubtotals(byCurrency)
         // Decimal-separator alignment (task 13.7, user finding — Word-
         // style tab alignment): the figures of all subtotal rows share a
         // COMMON RIGHT EDGE at the widest rendered amount, so the decimal
@@ -932,6 +932,18 @@ internal fun formatAmountNumber(amount: String, currency: String): String =
 // Mixed-currency hero subtotal alignment (task 13.7) — pure mirrors
 // of the composition's measured alignment, unit-testable
 // ---------------------------------------------------------------
+
+/**
+ * The mixed-currency figure-stack ordering (review-pass ruling 3.6, the
+ * app-wide convention): alphabetical by ISO currency code. Pure so the
+ * convention is unit-testable — the former EUR-first rule was a
+ * dashboard-local opinion that produced cross-surface disagreement with
+ * the Transactions running balance (the same totals in different
+ * sequences); this pin keeps the single convention from silently
+ * regressing to a privileged currency.
+ */
+internal fun <V> orderedCurrencySubtotals(byCurrency: Map<String, V>): List<Map.Entry<String, V>> =
+    byCurrency.entries.sortedBy { it.key }
 
 /**
  * The aligned figure block's width in tnum-mono character cells (task

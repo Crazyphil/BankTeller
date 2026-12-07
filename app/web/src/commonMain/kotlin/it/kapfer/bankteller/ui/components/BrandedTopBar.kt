@@ -9,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -16,22 +17,49 @@ import it.kapfer.bankteller.frauncesFamily
 import it.kapfer.bankteller.ui.theme.Dimens
 
 /**
+ * The chrome wordmark's logotype composition (D12, designer-ruled,
+ * user-ratified): Fraunces at 18sp, Medium, with -0.01em letterspacing.
+ *
+ * The constants are internal and exposed for the regression pins
+ * (HeadingRegressionsTest): each value carries a ruling history —
+ * the size is the physical-evidence ruling (Fraunces's B middle bar is
+ * a sub-pixel stroke at 16sp in EVERY weight; 18sp crosses the
+ * rasterization threshold and restores the lockup ramp's 4:3 ratio),
+ * the weight is the follow-up boldness ruling (SemiBold read bolder
+ * than every other wordmark; the public lockups compose Normal), and
+ * the family is the 3.8 ruling (the wordmark is ALWAYS Fraunces — the
+ * former Inter composition was the app's only sans-serif brand
+ * occurrence).
+ */
+internal val wordmarkFontSize = 18.sp
+internal val wordmarkLetterSpacing = (-0.01).em
+internal val wordmarkWeight = FontWeight.Medium
+
+/**
+ * The wordmark's composed style, derived from the titleMedium role (the
+ * chrome scale's baseline) with the D12 logotype treatment. Pure over the
+ * role's style and family so the composition is unit-testable — the family
+ * is passed in because the bundled families resolve in a composition
+ * context (@Composable).
+ */
+internal fun wordmarkStyle(titleMedium: TextStyle, family: androidx.compose.ui.text.font.FontFamily): TextStyle =
+    titleMedium.copy(
+        fontSize = wordmarkFontSize,
+        fontWeight = wordmarkWeight,
+        fontFamily = family,
+        letterSpacing = wordmarkLetterSpacing,
+    )
+
+/**
  * Lightweight app chrome (task 5.2, design D15) — NOT an M3 `TopAppBar` and NOT
  * wrapped in `Scaffold`. A simple `Row` with the theme-aware logo + "BankTeller"
  * wordmark on the left and an optional [actions] slot on the right. Transparent
  * background, no elevation, no shadow.
  *
- * The wordmark renders in Fraunces at 18sp, SemiBold, with -0.01em letterspacing
- * (designer-ruled, user-ratified — design D12, superseding the earlier 16sp
- * titleMedium-scale clause on physical evidence): Fraunces's B middle bar is a
- * sub-pixel stroke at 16sp in EVERY weight (the FreeType weight sweeps saturate —
- * a weight change cannot fix a 1px stroke), while at 18sp the bar crosses the
- * rasterization threshold and renders solid. The 18sp step also restores the
- * lockup ramp's proportional logic — 48dp logo→28sp, 32dp→24sp, 24dp→18sp: the
- * two smaller lockups share the identical 4:3 logo-to-text ratio (the former
- * 16sp step was the ramp's outlier at 1.5). The wordmark is ALWAYS Fraunces per
- * §6.4's assets rule; the utility controls (theme toggle, logout) keep their
- * smaller scales — the wordmark is the shell's dedicated logotype anchor.
+ * The wordmark renders per [wordmarkStyle] — Fraunces 18sp Medium with
+ * -0.01em tracking (D12). The utility controls (theme toggle, logout) keep
+ * their smaller scales — the wordmark is the shell's dedicated logotype
+ * anchor.
  */
 @Composable
 fun BrandedTopBar(
@@ -50,18 +78,9 @@ fun BrandedTopBar(
             BrandLogo(size = Dimens.lg)
             Text(
                 text = "BankTeller",
-                // D12 (18sp ruling): the logotype composition — Fraunces at
-                // 18sp with -0.01em tracking. Weight: Medium — the follow-up
-                // user finding (the SemiBold read bolder than every other
-                // wordmark; the login/legal lockups all compose Normal).
-                // Medium keeps the B's middle bar above the faint class at
-                // 18sp (the size ruling's decisive lever) while materially
-                // lightening the wordmark toward the family's weight.
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFamily = frauncesFamily(),
-                    letterSpacing = (-0.01).em,
+                style = wordmarkStyle(
+                    MaterialTheme.typography.titleMedium,
+                    frauncesFamily(),
                 ),
             )
         }

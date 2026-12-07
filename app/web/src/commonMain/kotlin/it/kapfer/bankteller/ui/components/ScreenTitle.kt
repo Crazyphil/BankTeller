@@ -6,8 +6,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import it.kapfer.bankteller.ui.components.semantics.screenHeading
+
+/**
+ * The screen-title class's style (DESIGN-LANGUAGE.md §2.2, heading classes),
+ * derived from the headlineMedium role: Fraunces 28sp with the SemiBold
+ * weight (the 3.5 review-pass ruling). Pure over the role's TextStyle so the
+ * class treatment is unit-testable (HeadingRegressionsTest pins it — the
+ * ruling was once silently unenforced at the raster and must not silently
+ * regress at the style layer either).
+ */
+fun screenTitleStyle(headlineMedium: TextStyle): TextStyle = headlineMedium.copy(
+    fontWeight = FontWeight.SemiBold,
+)
 
 /**
  * The single visual composer for the SCREEN-TITLE heading class
@@ -40,9 +53,7 @@ fun ScreenTitle(title: String) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = title,
-            style = MaterialTheme.typography.headlineMedium.copy(
-                fontWeight = FontWeight.SemiBold,
-            ),
+            style = screenTitleStyle(MaterialTheme.typography.headlineMedium),
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.screenHeading,
         )
