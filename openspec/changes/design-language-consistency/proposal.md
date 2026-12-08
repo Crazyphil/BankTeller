@@ -14,13 +14,13 @@ A full consistency audit of DESIGN-LANGUAGE.md (23 contradictions, 15 stale/drif
   - **Mobile touch targets (Option A, user-ruled)**: §9 keeps 48dp as the mobile target for PRIMARY controls; the dense tier is a named desktop exception (with the WCAG citations corrected: 2.5.8 AA = 24×24 with spacing/inline exceptions, 2.5.5 AAA = 44×44, Material = 48dp — the document's current "44×44, WCAG 2.5.8" cites a number that does not exist); the ~10 genuine primary controls gain a mobile-only expansion via one shared `mobileTouchTarget()` modifier (desktop visually untouched — the rows grow to 48dp only on phones); the two sub-floor clears (18/20dp) gain compliant footprints; the §6.1.1 Standard-tier "48×48" fiction is corrected (Compose applies no minimum — either enforced in the shared buttons or recorded as a target).
   - **The tab-bar surface set** reconciled to three tabs everywhere.
 - **The process hygiene rule, written into the document's own conventions**: every table cell or diagram that states a type role, color token, or size must cite its owning section, and a prose change that contradicts a table must update the table in the same edit — the structural fix for the defect class this change exists to repair.
-- **The touch-target spec deltas** (from the origin research): bank-connection-management gains the mobile clause; onboarding's two contradicting touch-target paragraphs reconcile; transaction-overview's filter-deck requirement names the chips' compact target; design-system-theme (or accessibility) gains the enforceable mobile-touch-target requirement with the dense-tier exception; the WCAG record's over-broad "2.5.8 exempted" verdict is corrected to a real conformance claim (28/36dp ≥ 24px, with spacing/inline-exception evidence for the sub-24 controls).
+- **The touch-target spec deltas** (from the origin research): bank-connection-management gains the mobile clause; onboarding's two contradicting touch-target paragraphs reconcile; transaction-overview's filter-deck requirement names the chips' compact target; design-system-theme gains the enforceable mobile-touch-target requirement with the dense-tier exception; accessibility's WCAG verdict correction is itself a spec change (the current scenario at accessibility/spec.md:12–14 explicitly uses 2.5.8 inline-link exceptions as the *example* requiring an exempted verdict, so the verdict taxonomy/example must change, not merely the record).
 
 ## Capabilities
 
 ### New Capabilities
 
-None (no new capability directory; the touch-target rule joins `design-system-theme` as the system-level home unless the reviewer judges `accessibility` the better fit).
+None (no new capability directory; the touch-target rule joins `design-system-theme` as the system-level home — the enforceable requirement's single owning capability — with `accessibility` responsible for the WCAG verdict correction).
 
 ### Modified Capabilities
 
