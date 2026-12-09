@@ -98,3 +98,7 @@ The SPA SHALL gain a hand-rolled top-level navigation bar rendered in `ScreenShe
 #### Scenario: Inactive tab label is readable, hierarchy preserved
 - **WHEN** the tab bar renders with one active and one inactive tab in light theme
 - **THEN** the inactive label's composited color on the bar's background meets 4.5:1 (85% `onSurfaceVariant` = `#747068`, 4.64:1 on `bg`) while the active tab's `primary` label and brass indicator still read as the dominant hierarchy
+
+#### Scenario: Tab semantics declared alongside visuals
+- **WHEN** the tab bar renders
+- **THEN** each tab item's semantics node carries `Role.Tab`, its label as name, and the `Selected` state matching the active tab — machine-readable without visual inspection (per the `semantic-ui-primitives` capability; contract-tested in the Compose tree). *Layer note (implementation-verified): node role/state projection to the DOM is 1.13-gated — at 1.12.x the bridge projects the tab as `role="button"` with its name (OnClick forces the button role) and no `aria-selected`; the declaration is the app-side truth, the DOM projection re-examines at the 1.13 upgrade per the verdict policy*
